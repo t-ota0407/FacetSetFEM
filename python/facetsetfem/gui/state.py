@@ -15,6 +15,7 @@ Qt 側はこれを表示・編集するだけにする。こうするとヘッ�
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -26,7 +27,7 @@ from ..tissues import TISSUES
 from .electrode_faces import ElectrodeFaces
 from .scene import Scene
 
-__all__ = ["TISSUE_HINTS", "Session"]
+__all__ = ["LoadedModel", "Session", "TISSUE_HINTS", "load_case", "load_mesh"]
 
 
 #: 組織物性の目安 [S/m]。GUI の入力補助に使う（出典を明記できるようになるまでは目安扱い）
@@ -36,6 +37,64 @@ TISSUE_HINTS: dict[str, float] = {name: t.sigma for name, t in TISSUES.items()}
 #: 元に戻せる回数の上限。1 段は Study 1 つぶんの複製で、
 #: 数百 KB 程度（メッシュは含まない）なので余裕を持って取ってある。
 UNDO_DEPTH = 100
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    """読み終えて、まだ画面に出していないモデル（[`Session.take_model`] に渡す）。
+
+    読み込みは時間がかかるので、GUI では別のスレッドで行う。**`Session` には触らず**ここまでを
+    作り、差し替えは画面のスレッドで一度に行う。読み込みに失敗したときはいまのモデルが
+    そのまま残り、求解がちょうど終わっても、差し替えの途中で前の結果が貼られることが無い。
+    """
+
+    study: Study
+    #: ファイルを読んだままのメッシュ
+    mesh_as_read: Mesh
+    #: 解析条件の要素の次数に合わせたもの（表示・解析に使う）
+    mesh: Mesh
+
+
+def load_mesh(path: str | Path, length_unit: str, mesh: Mesh | None = None) -> LoadedModel:
+    """メッシュを読み、既定のケースを組み立てる（SPEC §6.2 の手順 1）。
+
+    `mesh` を渡すと読み込みを省く。GUI は単位を選ばせる前に寸法を見せるため
+    m として 1 度読んでいるので、それを `Mesh.with_length_unit` で付け替えて渡す
+    （ファイルを 2 回パースしない）。
+    """
+    path = Path(path)
+    if mesh is None:
+        mesh = read_nastran(path, length_unit=length_unit)
+    elif mesh.length_unit != length_unit:
+        raise make_error(
+            tr(
+                "The mesh passed in is in {got}, not {want}",
+                got=mesh.length_unit, want=length_unit,
+            ),
+            kind="internal",
+        )
+    study = Study(
+        mesh_file=path,
+        length_unit=length_unit,
+        # σ 未設定を 0 で表しておくと validate() が拾ってくれる
+        materials=[Material(pid=pid, sigma=0.0) for pid in mesh.solid_pids()],
+        # もともと 2 次のメッシュ（10 節点の CTETRA）なら 2 次として扱う
+        element_order=mesh.element_order,
+    )
+    return LoadedModel(study, mesh_as_read=mesh, mesh=mesh)
+
+
+def load_case(path: str | Path) -> LoadedModel:
+    """ケースファイル（YAML）と、参照しているメッシュを読む。"""
+    study = Study.load(path)
+    mesh_as_read = read_nastran(study.resolved_mesh_file(), length_unit=study.length_unit)
+    # メッシュにあるのに YAML に無い PID を補う
+    known = {m.pid for m in study.materials}
+    study.materials += [
+        Material(pid=pid, sigma=0.0) for pid in mesh_as_read.solid_pids() if pid not in known
+    ]
+    study.materials.sort(key=lambda m: m.pid)
+    return LoadedModel(study, mesh_as_read, study.apply_element_order(mesh_as_read))
 
 
 def _electrode_changes(old: list[ElectrodeSpec], new: list[ElectrodeSpec]) -> list[str]:
@@ -170,54 +229,21 @@ class Session:
     # --- 読み込み -----------------------------------------------------------
 
     def open_mesh(self, path: str | Path, length_unit: str, mesh: Mesh | None = None) -> Study:
-        """メッシュを読み、既定のケースを組み立てる（SPEC §6.2 の手順 1）。
-
-        `mesh` を渡すと読み込みを省く。GUI は単位を選ばせる前に寸法を見せるため
-        m として 1 度読んでいるので、それを `Mesh.with_length_unit` で付け替えて渡す
-        （ファイルを 2 回パースしない）。
-        """
-        self.clear_history()
-        path = Path(path)
-        if mesh is None:
-            mesh = read_nastran(path, length_unit=length_unit)
-        elif mesh.length_unit != length_unit:
-            raise make_error(
-                tr(
-                    "The mesh passed in is in {got}, not {want}",
-                    got=mesh.length_unit, want=length_unit,
-                ),
-                kind="internal",
-            )
-        self._mesh_as_read = mesh
-        self._take_mesh(mesh)
-        self.study = Study(
-            mesh_file=path,
-            length_unit=length_unit,
-            materials=[Material(pid=pid, sigma=0.0) for pid in self.mesh.solid_pids()],
-            # もともと 2 次のメッシュ（10 節点の CTETRA）なら 2 次として扱う
-            element_order=mesh.element_order,
-        )
-        # σ 未設定を 0 で表しておくと validate() が拾ってくれる
-        self._mark_saved()
-        return self.study
+        """メッシュを読んで開く（[`load_mesh`]）。"""
+        return self.take_model(load_mesh(path, length_unit, mesh))
 
     def open_case(self, path: str | Path) -> Study:
-        """ケースファイル（YAML）を開き、参照しているメッシュも読む。"""
+        """ケースファイルを読んで開く（[`load_case`]）。"""
+        return self.take_model(load_case(path))
+
+    def take_model(self, loaded: LoadedModel) -> Study:
+        """読み終えたモデルに差し替える。前のモデルの結果と Undo の記録は捨てる。"""
         self.clear_history()
-        study = Study.load(path)
-        self.study = study
-        self._mesh_as_read = read_nastran(
-            study.resolved_mesh_file(), length_unit=study.length_unit
-        )
-        self._take_mesh(study.apply_element_order(self._mesh_as_read))
-        # メッシュにあるのに YAML に無い PID を補う
-        known = {m.pid for m in study.materials}
-        for pid in self.mesh.solid_pids():
-            if pid not in known:
-                study.materials.append(Material(pid=pid, sigma=0.0))
-        study.materials.sort(key=lambda m: m.pid)
+        self._mesh_as_read = loaded.mesh_as_read
+        self._take_mesh(loaded.mesh)
+        self.study = loaded.study
         self._mark_saved()
-        return study
+        return self.study
 
     def file_element_order(self) -> int:
         """読み込んだファイルの要素の次数（10 節点の CTETRA なら 2）。"""
@@ -232,21 +258,32 @@ class Session:
         wanted = max(self.study.element_order, self._mesh_as_read.element_order)
         return wanted != self.mesh.element_order
 
-    def sync_element_order(self) -> bool:
-        """表示・解析に使うメッシュを、解析条件の要素の次数に合わせる（SPEC §2.3）。
+    def mesh_in_wanted_order(self) -> Mesh | None:
+        """解析条件の要素の次数に合わせたメッシュ。もう揃っていれば None（SPEC §2.3）。
 
         次数が 2 なら読み込んだ 1 次のメッシュを 2 次に上げたもの、1 なら読み込んだままの
-        メッシュにする。入れ替えたら True。節点の数が変わるので結果は捨てるが、
+        メッシュ。大きなモデルでは時間がかかるので、GUI は別のスレッドで呼ぶ（`Session` は
+        書き換えない）。できたものは [`take_element_order`] に渡す。
+        """
+        if not self.element_order_out_of_sync():
+            return None
+        return self.study.apply_element_order(self._mesh_as_read)
+
+    def take_element_order(self, mesh: Mesh) -> None:
+        """次数を変えたメッシュに入れ替える。節点の数が変わるので結果は捨てるが、
         **形は同じなので視点は保つ**（`mesh_serial` は変えない）。領域・電極の見せ方も残す。
+        """
+        self._take_mesh(mesh, same_shape=True)
+
+    def sync_element_order(self) -> bool:
+        """表示・解析に使うメッシュを、解析条件の要素の次数に合わせる。入れ替えたら True。
+
         Undo / Redo で次数が戻ったときもこれで追いつく。
         """
-        if self.study is None or self._mesh_as_read is None or self.mesh is None:
-            return False
-        wanted = self.study.apply_element_order(self._mesh_as_read)
-        if wanted.element_order == self.mesh.element_order:
-            return False
-        self._take_mesh(wanted, same_shape=True)
-        return True
+        mesh = self.mesh_in_wanted_order()
+        if mesh is not None:
+            self.take_element_order(mesh)
+        return mesh is not None
 
     def _take_mesh(self, mesh: Mesh, same_shape: bool = False) -> None:
         """メッシュを入れ替え、前のメッシュの結果と表示用のデータを捨てる。

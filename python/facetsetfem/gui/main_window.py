@@ -46,7 +46,7 @@ from .model_tree import ROLE_KEY, ROLE_KIND, ModelTree
 from .pages import ElectrodePage, MeshPage, RegionPage, ResultPage, SolverPage
 from .picking import SurfacePicking
 from .solver_thread import SolverThread
-from .state import Session
+from .state import LoadedModel, Session, load_case, load_mesh
 from .summary import (
     REGION_STATS_COLUMNS,
     STALE_COLOR,
@@ -396,17 +396,15 @@ class MainWindow(QMainWindow):
         `loaded` は読み込み済みのメッシュを返す関数（ワーカースレッドで呼ぶ）。
         """
         try:
-            self.run_busy(
+            model = self.run_busy(
                 tr("Reading the mesh"),
-                lambda: self.session.open_mesh(
-                    path, length_unit, None if loaded is None else loaded()
-                ),
+                lambda: load_mesh(path, length_unit, None if loaded is None else loaded()),
                 Path(path).name,
             )
         except Exception as exc:  # noqa: BLE001
             self.show_error(exc)
             return
-        self._show_opened(tr("Loaded: {path}", path=path))
+        self._show_opened(model, tr("Loaded: {path}", path=path))
 
     def open_case_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -417,18 +415,17 @@ class MainWindow(QMainWindow):
 
     def open_case(self, path: str | Path) -> None:
         try:
-            self.run_busy(
-                tr("Reading the case"),
-                lambda: self.session.open_case(path),
-                Path(path).name,
+            model = self.run_busy(
+                tr("Reading the case"), lambda: load_case(path), Path(path).name
             )
         except Exception as exc:  # noqa: BLE001
             self.show_error(exc)
             return
-        self._show_opened(tr("Opened the case: {path}", path=path))
+        self._show_opened(model, tr("Opened the case: {path}", path=path))
 
-    def _show_opened(self, message: str) -> None:
-        """モデルかケースを開いた直後。前のモデルの表示と計算を片づけ、新しいモデルを出す。"""
+    def _show_opened(self, model: LoadedModel, message: str) -> None:
+        """読み終えたモデルに差し替える。前のモデルの表示と計算を片づけ、新しいモデルを出す。"""
+        self.session.take_model(model)
         self._clear_solve_output()
         self.log(message)
         self._drop_outdated_solve()
@@ -654,14 +651,7 @@ class MainWindow(QMainWindow):
 
         2 次に上げるのは大きなモデルで時間がかかるので、ローディングを出して別スレッドで行う。
         """
-        try:
-            changed = self.run_busy(
-                tr("Changing the element order"), self.session.sync_element_order
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(exc)
-            return
-        if changed:
+        if self._swap_element_order():
             mesh = self.session.mesh
             self.log(
                 tr(
@@ -670,11 +660,25 @@ class MainWindow(QMainWindow):
                     n=mesh.n_nodes,
                 )
             )
-            self._clear_solve_output()
-            self._drop_outdated_solve()
             self.refresh_all()
             self.page_solver.reload()
         self._refresh_history_actions()
+
+    def _swap_element_order(self) -> bool:
+        """メッシュを解析条件の要素の次数に合わせ、前の計算を片づける。入れ替えたら True。"""
+        try:
+            mesh = self.run_busy(
+                tr("Changing the element order"), self.session.mesh_in_wanted_order
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.show_error(exc)
+            return False
+        if mesh is None:
+            return False
+        self.session.take_element_order(mesh)
+        self._drop_outdated_solve()
+        self._clear_solve_output()
+        return True
 
     def _refresh_after_history(self) -> None:
         """Undo / Redo の後。ツリーと、開いているページを戻した条件で読み直す。
@@ -683,17 +687,7 @@ class MainWindow(QMainWindow):
         （電流を戻しても欄は古い値）、戻した操作で消えた電極のページも出たままだった。
         要素の次数が戻ったときは、メッシュも戻した次数に入れ替える。
         """
-        changed = False
-        if self.session.element_order_out_of_sync():
-            try:
-                changed = self.run_busy(
-                    tr("Changing the element order"), self.session.sync_element_order
-                )
-            except Exception as exc:  # noqa: BLE001
-                self.show_error(exc)
-        if changed:
-            self._drop_outdated_solve()
-            self._clear_solve_output()
+        if self.session.element_order_out_of_sync() and self._swap_element_order():
             self.page_mesh.reload()
         with self.busy(tr("Building the view")):
             self.refresh_tree()

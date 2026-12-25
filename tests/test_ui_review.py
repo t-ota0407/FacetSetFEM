@@ -530,6 +530,67 @@ def test_a_solve_of_the_previous_mesh_is_not_taken(window, sample_bdf, repo_root
     assert window.checks_view.toPlainText() == ""
 
 
+@pytest.mark.parametrize("change", ["mesh", "case", "order", "undo"])
+def test_the_session_is_changed_only_on_the_gui_thread(
+    window, sample_bdf, repo_root, monkeypatch, change
+):
+    """モデルの入れ替えは、読み込みなどの重い計算だけを別スレッドで行う。
+
+    以前は `Session` の書き換えも別スレッドだったので、そのとき求解が終わると、入れ替えの
+    途中で前のモデルの結果が貼られることがあった。
+    """
+    import threading
+
+    from facetsetfem.gui.state import Session
+
+    if change == "undo":
+        window.session.checkpoint("次数")
+        window.session.study.element_order = 2
+        window.apply_element_order()
+    threads = []
+    take_mesh = Session._take_mesh
+
+    def recorded(self, *args, **kwargs):
+        threads.append(threading.current_thread())
+        return take_mesh(self, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "_take_mesh", recorded)
+    before = window.session.mesh
+    if change == "mesh":
+        window.open_mesh(sample_bdf, "mm")
+    elif change == "case":
+        window.open_case(repo_root / "tests" / "models" / "slab_3layer.yaml")
+    elif change == "order":
+        window.session.study.element_order = 2
+        window.apply_element_order()
+    else:
+        window.undo()
+    assert window.session.mesh is not before
+    assert threads == [threading.main_thread()]
+
+
+def test_a_case_that_cannot_be_opened_leaves_the_model_as_it_was(window, tmp_path, monkeypatch):
+    """参照するメッシュが無いケースを開いても、いまのモデル・条件・履歴はそのまま残る。
+
+    以前は条件だけが新しいケースのものに替わり、前のモデルのメッシュと食い違っていた。
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: None)
+    session = window.session
+    session.checkpoint("名前")
+    before = (session.study, session.mesh, session.mesh_serial)
+    case = tmp_path / "case.yaml"
+    case.write_text(
+        "version: 1\nmesh: {file: missing.bdf, length_unit: mm}\n", encoding="utf-8"
+    )
+    window.open_case(case)
+    assert "開けません" in window.log_view.toPlainText()
+    assert (session.study, session.mesh, session.mesh_serial) == before
+    assert session.study is before[0]
+    assert session.can_undo()
+
+
 def test_opening_another_model_cancels_the_running_solve(window, sample_bdf, qt_app, monkeypatch):
     window.start_solve()
     solver = window.solver

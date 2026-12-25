@@ -89,6 +89,9 @@ def window(main_window, repo_root, qt_app):
     w.start_solve()
     assert w.solver.wait(60_000)
     qt_app.processEvents()
+    # 画面はほかのテストと使い回す。等値面のままだと、領域ごとの見せ方が効かない
+    mode = w.page_result.mode
+    mode.setCurrentIndex(mode.findData("volume"))
     yield w
     w.page_result.fit_range.setChecked(False)
 
