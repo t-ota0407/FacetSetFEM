@@ -127,7 +127,7 @@ impl PyCase {
     ) -> PyResult<()> {
         let mut electrode = build_electrode(
             name,
-            parse_role(role)?,
+            ElectrodeRole::parse(role).map_err(to_py)?,
             current,
             shell_pids,
             element_ids,
@@ -201,7 +201,7 @@ impl PyCase {
     ///
     /// `"zero_mean"` / `"cathode_mean"` / `"node:<節点 ID>"`（SPEC §3.3）。
     fn set_reference_potential(&mut self, reference: &str) -> PyResult<()> {
-        self.inner.reference = parse_reference(reference)?;
+        self.inner.reference = ReferencePotential::parse(reference).map_err(to_py)?;
         Ok(())
     }
 
@@ -377,17 +377,6 @@ impl PyCase {
     }
 }
 
-pub(crate) fn parse_role(role: &str) -> PyResult<ElectrodeRole> {
-    match role.to_ascii_lowercase().as_str() {
-        "anode" => Ok(ElectrodeRole::Anode),
-        "cathode" => Ok(ElectrodeRole::Cathode),
-        other => Err(FacetSetFemError::new_err(facetsetfem_core::tr!(
-            "Unknown electrode role: \"{other}\" (anode / cathode)",
-            "未知の電極の役割です: \"{other}\"（anode / cathode）"
-        ))),
-    }
-}
-
 /// 電極 1 個を組み立てる。`Case.add_electrode` と `Mesh.resolve_electrode_faces` で
 /// **同じ解釈**を通すために 1 か所にまとめてある。
 ///
@@ -441,25 +430,4 @@ pub(crate) fn build_electrode(
         )?,
         model: ElectrodeModel::default(),
     })
-}
-
-pub(crate) fn parse_reference(reference: &str) -> PyResult<ReferencePotential> {
-    let r = reference.trim();
-    if let Some(rest) = r.strip_prefix("node:") {
-        let id: u32 = rest.trim().parse().map_err(|_| {
-            FacetSetFemError::new_err(facetsetfem_core::tr!(
-                "Cannot interpret as a node ID: \"{rest}\"",
-                "節点 ID として解釈できません: \"{rest}\""
-            ))
-        })?;
-        return Ok(ReferencePotential::Node(id));
-    }
-    match r.to_ascii_lowercase().as_str() {
-        "zero_mean" => Ok(ReferencePotential::ZeroMean),
-        "cathode_mean" => Ok(ReferencePotential::CathodeMean),
-        other => Err(FacetSetFemError::new_err(facetsetfem_core::tr!(
-            "Unknown reference potential: \"{other}\" (zero_mean / cathode_mean / node:<ID>)",
-            "未知の基準電位です: \"{other}\"（zero_mean / cathode_mean / node:<ID>）"
-        ))),
-    }
 }

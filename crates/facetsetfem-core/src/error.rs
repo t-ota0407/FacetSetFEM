@@ -139,6 +139,11 @@ impl FacetSetFemError {
         Self::new(ErrorKind::Model, message)
     }
 
+    /// 解析条件の不足・矛盾。直し方（`hint`）まで必ず書く（設計原則 6）。
+    pub fn case(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Case, message).with_hint(hint)
+    }
+
     /// 未対応の機能。
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unsupported, message)
