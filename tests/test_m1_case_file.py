@@ -303,6 +303,32 @@ def test_non_numeric_solver_settings_are_reported_with_their_place(tmp_path, sol
     assert "場所" in message and "対処" in message
 
 
+def _electrode(current: str) -> str:
+    return (
+        "electrodes:\n"
+        f"  - {{name: E1, role: anode, current: {current}, faces: {{shell_pids: [101]}}}}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "place", "key"),
+    [
+        ("materials:\n  - {pid: 1, sigma: high}\n", "materials[0]", "sigma"),
+        ("materials:\n  - {pid: skin, sigma: 0.1}\n", "materials[0]", "pid"),
+        (_electrode("1mA"), "electrodes[0]", "current"),
+        # YAML の true は Python では 1 と等しい。1 A と読まずに止める
+        (_electrode("true"), "electrodes[0]", "current"),
+    ],
+)
+def test_non_numeric_values_in_lists_are_reported_with_their_place(tmp_path, body, place, key):
+    """導電率・PID・電流の数値でない値も、どの項目のどの欄かを添えて知らせる。"""
+    message = _load_bad(
+        tmp_path, f"version: 1\nmesh: {{file: m.bdf, length_unit: mm}}\n{body}"
+    )
+    assert place in message and key in message
+    assert "場所" in message and "対処" in message
+
+
 def test_exponent_notation_without_a_decimal_point_is_read_as_a_number(case_dir):
     """YAML は `1e-9` を文字列として読む。書いた人の意図どおり数値として扱う。"""
     path = case_dir / "case.yaml"

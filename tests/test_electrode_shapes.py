@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import facetsetfem
-from facetsetfem.gui.pages import describe_selection
+from facetsetfem.gui.pages.electrode import describe_selection
 from facetsetfem.gui.state import Session
 
 SIGMA = {1: 0.10, 2: 0.04, 3: 0.35}

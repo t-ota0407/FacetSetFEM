@@ -145,7 +145,7 @@ JA: dict[str, str] = {
     'No mesh is loaded': 'メッシュが読み込まれていません',
     'Choose a .bdf / .nas file with File → Open model': '「ファイル → モデルを開く」で .bdf / .nas を選んでください',
     'No model is open': 'モデルが開かれていません',
-    # --- gui/pages.py
+    # --- gui/pages/
     'Circle': '円',
     'Rectangle (rounded corners allowed)': '矩形（角丸可）',
     'The area of the selected faces differs from the nominal area by {limit:.0%} or more. Faces are taken or left whole, so the mesh is coarse for this electrode, or the projection onto the tangent plane is off on a curved surface. The current density uses the actual area. To be exact, refine the mesh around the electrode, or make shell elements of the electrode shape in your meshing tool and select them by shell PID.': '選ばれた面の面積が指定面積から {limit:.0%} 以上ずれています。面は 1 枚単位で入るか外れるかなので、電極に対してメッシュが粗いか、曲面で接平面への投影がずれています。電流密度は実際の面積で計算されます。正確にするには、電極の周りのメッシュを細かくするか、メッシュ作成ソフトで電極の形のシェル要素を作ってシェル PID で指定してください。',
@@ -507,7 +507,7 @@ JA: dict[str, str] = {
     'Show only this': 'これだけ表示',
     'Show all regions': 'すべての領域を表示',
     'Show all electrodes': 'すべての電極を表示',
-    # --- gui/pages.py
+    # --- gui/pages/
     'Fit the colour range to the shown regions': '色の範囲を表示中の領域に合わせる',
     'Normally the colour range covers the whole model, so the same colour means the\nsame value everywhere. Turn this on to use only the regions that are not hidden\n(e.g. to look inside the brain when the skin has much larger values).': 'ふだんは色の範囲をモデル全体で決めるので、同じ色はどこでも同じ値を指します。\n入れると、非表示にしていない領域だけで決めます\n（皮膚の値がずっと大きいときに、脳の中を見分けたい場合など）。',
     'Available when some regions are transparent or hidden (eye icons in the tree).': '領域を半透明・非表示にしたときに使えます（ツリーの目のアイコン）。',

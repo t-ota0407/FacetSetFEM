@@ -344,7 +344,7 @@ def test_a_new_electrode_is_selected_right_away(window):
 
 
 def test_a_bad_tolerance_is_explained_where_it_was_typed(window):
-    from facetsetfem.gui.pages import tolerance_problem
+    from facetsetfem.gui.pages.solver import tolerance_problem
 
     assert tolerance_problem("1e-10") is None
     assert "範囲外" in tolerance_problem("5")
