@@ -182,7 +182,7 @@ impl ElementBlock {
 pub struct Property {
     /// プロパティ ID
     pub pid: PropId,
-    /// 参照している材料 ID（導電率としては使わない。参照整合性のみ）
+    /// 参照している材料 ID（導電率としては使わない。書き出しでそのまま写すだけ）
     pub mid: Option<u32>,
     /// このプロパティのカード名（`PSOLID` / `PSHELL`）
     pub card: &'static str,
@@ -223,7 +223,7 @@ fn iter_blocks(blocks: &[ElementBlock]) -> impl Iterator<Item = ElementRef<'_>> 
 
 /// ブロックの並びの中で、通し番号 `index` の要素を引く。範囲外なら `None`。
 ///
-/// ブロック数は要素種の数だけ（高々 3 個）なので、線形に探しても十分速い。
+/// ブロック数は要素種の数だけ（高々 4 個）なので、線形に探しても十分速い。
 fn element_at(blocks: &[ElementBlock], index: usize) -> Option<ElementRef<'_>> {
     let mut offset = 0;
     for block in blocks {

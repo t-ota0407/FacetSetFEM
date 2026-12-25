@@ -46,6 +46,7 @@ mod error;
 pub use backend::{CudaBackend, CudaCsr, CudaVector};
 pub use device::{
     Device, DeviceInfo, MIN_COMPUTE_CAPABILITY, devices, driver_present, nvrtc_present,
+    probe_devices,
 };
 
 use facetsetfem_core::case::Preconditioner;
@@ -113,24 +114,33 @@ pub fn can_use_gpu(
         return Ok(ready);
     }
 
-    let all = devices();
+    let mut all = Vec::new();
+    let mut unreachable = None;
+    for probed in probe_devices() {
+        match probed {
+            Ok(info) => all.push(info),
+            Err(e) => unreachable = unreachable.or(Some(e)),
+        }
+    }
     if all.is_empty() {
-        return Err(facetsetfem_core::tr!(
-            "No CUDA-capable GPU was found",
-            "CUDA が使える GPU が見つかりませんでした"
-        ));
+        return Err(match unreachable {
+            // GPU はあるのに開けなかった。「見つからない」と言うと原因を探す場所を間違える
+            Some(e) => e.message().to_string(),
+            None => facetsetfem_core::tr!(
+                "No CUDA-capable GPU was found",
+                "CUDA が使える GPU が見つかりませんでした"
+            ),
+        });
     }
     // GPU とドライバがあっても、カーネルをコンパイルする NVRTC が無ければ使えない
     // （ここで止めないと、コンパイルの時点で cudarc が panic する）
     if !nvrtc_present() {
         return Err(device::nvrtc_missing_reason());
     }
-    let usable: Vec<&DeviceInfo> = all.iter().filter(|d| d.supports_f64()).collect();
-    let Some(&best) = usable
-        .iter()
+    let Some(best) = all
+        .into_iter()
+        .filter(DeviceInfo::supports_f64)
         .max_by_key(|d| d.free_memory)
-        .map(|d| &**d)
-        .as_ref()
     else {
         let (major, minor) = MIN_COMPUTE_CAPABILITY;
         return Err(facetsetfem_core::tr!(
@@ -149,7 +159,7 @@ pub fn can_use_gpu(
             best.free_memory as f64 / 1e9
         ));
     }
-    Ok(best.clone())
+    Ok(best)
 }
 
 /// GPU で解けるならソルバを、駄目なら `None` と理由を返す（SPEC §4.4 のフォールバック）。

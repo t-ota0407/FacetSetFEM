@@ -11,18 +11,6 @@ pub enum LineForm {
     Free,
 }
 
-impl LineForm {
-    /// この形式で 1 行に載るデータフィールド数（カード名・継続マーカーを除く）。
-    /// 自由形式は可変なので `None`。
-    pub const fn data_fields_per_line(self) -> Option<usize> {
-        match self {
-            LineForm::Small => Some(8),
-            LineForm::Large => Some(4),
-            LineForm::Free => None,
-        }
-    }
-}
-
 /// 行の書式を判定する。
 pub fn line_form(line: &str) -> LineForm {
     if line.contains(',') {
@@ -109,14 +97,34 @@ fn slice_trim(line: &str, start: usize, width: usize) -> &str {
     line.get(start..end).unwrap_or("").trim()
 }
 
+/// 自由形式の 1 行に載るデータフィールド数（カード名・継続マーカーを除く）。
+///
+/// `first` は行の先頭のフィールド。`*` が付いていれば大フィールド相当の 4 欄、
+/// 付いていなければ 8 欄。
+pub fn free_fields_per_line(first: &str) -> usize {
+    if first.starts_with('*') || first.ends_with('*') {
+        4
+    } else {
+        8
+    }
+}
+
 /// 自由形式の 1 行をカンマで分解する。
 ///
-/// 末尾の空フィールドと、末尾の継続マーカー（`+` で始まるフィールド）は取り除く。
+/// 末尾の空フィールドと、末尾の継続マーカー（`+` か `*` で始まるフィールド）は取り除く。
 /// 途中の空フィールドは既定値を意味するので残す。
+///
+/// **`+1.0` のように符号の付いた数値は継続マーカーではない。** マーカーの欄
+/// （8 欄の後ろ）より手前にあって数値として読めるものは、値として残す。以前は
+/// `GRID,4,,0.0,0.0,+1.0` の z がマーカーとして捨てられ、黙って 0 になっていた。
 pub fn split_free(line: &str) -> Vec<&str> {
     let mut fields: Vec<&str> = line.split(',').map(str::trim).collect();
+    let marker = 1 + free_fields_per_line(fields[0]);
     while let Some(last) = fields.last() {
-        if last.is_empty() || (fields.len() > 1 && last.starts_with('+')) {
+        let is_marker = fields.len() > 1
+            && last.starts_with(['+', '*'])
+            && (fields.len() > marker || parse_real(last).is_none());
+        if last.is_empty() || is_marker {
             fields.pop();
         } else {
             break;
@@ -303,5 +311,23 @@ mod tests {
             vec!["CHEXA", "1", "1", "1", "2", "3", "4", "5", "6"]
         );
         assert_eq!(split_free("GRID,1,"), vec!["GRID", "1"]);
+    }
+
+    #[test]
+    fn free_split_keeps_signed_numbers_at_the_end_of_a_line() {
+        assert_eq!(
+            split_free("GRID,1,,+1.0,+2.0,+3.0"),
+            vec!["GRID", "1", "", "+1.0", "+2.0", "+3.0"]
+        );
+        // 8 欄の後ろは継続マーカーの欄なので、数字だけのマーカーも落とす
+        assert_eq!(split_free("CHEXA,1,1,1,2,3,4,5,+6,+1").last(), Some(&"+6"));
+        // 大フィールド（`*`）は 4 欄の後ろがマーカー
+        assert_eq!(
+            split_free("GRID*,1,,0.0,+2.0,*A"),
+            vec!["GRID*", "1", "", "0.0", "+2.0"]
+        );
+        assert_eq!(split_free("*A,+3.0"), vec!["*A", "+3.0"]);
+        // 数値として読めないものは、どこにあってもマーカー
+        assert_eq!(split_free("GRID,1,+A"), vec!["GRID", "1"]);
     }
 }

@@ -5,7 +5,7 @@
 //! 代わりに、**呼び出し側が組み立てたソルバを渡せる**ようにしてある。
 //!
 //! ```text
-//! facetsetfem-cuda  →  CudaSolver（LinearSolver を実装）
+//! facetsetfem-cuda  →  BackendSolver(CudaBackend)（LinearSolver を実装）
 //!                     ↓ 渡す
 //! facetsetfem-py    →  facetsetfem_core::analysis::solve_with(mesh, case, progress, Some(&solver))
 //! ```

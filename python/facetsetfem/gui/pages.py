@@ -1162,13 +1162,6 @@ class ResultPage(ScrollPage):
         layout.addWidget(self.shape_button)
 
         self.fit_range = QCheckBox(tr("Fit the colour range to the shown regions"))
-        self.fit_range.setToolTip(
-            tr(
-                "Normally the colour range covers the whole model, so the same colour means the\n"
-                "same value everywhere. Turn this on to use only the regions that are not hidden\n"
-                "(e.g. to look inside the brain when the skin has much larger values)."
-            )
-        )
         self.edges = QCheckBox(tr("Show element edges"))
         self.nodes = QCheckBox(tr("Show nodes"))
         self.nodes.setToolTip(
@@ -1387,7 +1380,12 @@ class ResultPage(ScrollPage):
         customised = self.window.session.mesh is not None and self.window.session.regions_customised()
         self.fit_range.setEnabled(customised)
         self.fit_range.setToolTip(
-            self.fit_range.toolTip() if customised
+            tr(
+                "Normally the colour range covers the whole model, so the same colour means the\n"
+                "same value everywhere. Turn this on to use only the regions that are not hidden\n"
+                "(e.g. to look inside the brain when the skin has much larger values)."
+            )
+            if customised
             else tr("Available when some regions are transparent or hidden (eye icons in the tree).")
         )
 

@@ -503,3 +503,52 @@ def test_the_undo_menu_stays_narrow_with_a_long_label(window):
     window.undo()  # 記録の名前は切っていないので、そのまま戻せる
     assert window.action_redo.toolTip() == f"やり直す: {label}"
     assert window.action_redo.text() == "やり直す: " + label[: HISTORY_LABEL_LIMIT - 1] + "…"
+
+
+@pytest.mark.parametrize("change", ["mesh", "case", "order"])
+def test_a_solve_of_the_previous_mesh_is_not_taken(window, sample_bdf, repo_root, qt_app, change):
+    """求解中に別のモデルを開いたら、前のモデルの結果を受け取らない。
+
+    以前は 936 節点のモデルに、前のモデルの 90,036 個の値を持つ結果が貼られた。
+    """
+    window.start_solve()
+    solver = window.solver
+    # 計算は終わっているが、結果はまだメインスレッドに届いていない
+    assert solver.wait(60_000)
+    if change == "mesh":
+        window.open_mesh(sample_bdf, "mm")
+    elif change == "case":
+        window.open_case(repo_root / "tests" / "models" / "slab_3layer.yaml")
+    else:
+        window.session.study.element_order = 2
+        window.apply_element_order()
+    qt_app.processEvents()
+    assert solver.mesh is not window.session.mesh
+    assert window.session.solution is None
+    assert window.convergence.history == []
+    assert window.checks_view.toPlainText() == ""
+
+
+def test_opening_another_model_cancels_the_running_solve(window, sample_bdf, qt_app, monkeypatch):
+    window.start_solve()
+    solver = window.solver
+    assert solver.wait(60_000)
+    qt_app.processEvents()
+    monkeypatch.setattr(solver, "isRunning", lambda: True)  # まだ走っていることにする
+    window.open_mesh(sample_bdf, "mm")
+    assert solver._cancelled
+    assert "求解中にモデルが変わった" in window.log_view.toPlainText()
+    monkeypatch.undo()
+
+
+def test_the_colour_range_tooltip_explains_the_option_again(window):
+    """領域を隠して使えるようになったら、使い方の説明に戻る（以前は「…ときに使えます」のまま）。"""
+    from facetsetfem.gui.state import TRANSPARENT, VISIBLE
+
+    box = window.page_result.fit_range
+    assert "使えます" in box.toolTip()
+    items = [i for i in window._tree_items() if window._item_key(i) == ("region", 1)]
+    window.set_part_view(items, TRANSPARENT)
+    assert box.isEnabled() and "使えます" not in box.toolTip() and "色の範囲" in box.toolTip()
+    window.set_part_view(items, VISIBLE)
+    assert not box.isEnabled() and "使えます" in box.toolTip()

@@ -12,39 +12,12 @@
 
 #[path = "../../facetsetfem-core/tests/common/mod.rs"]
 mod common;
+mod gpu;
 
 use common::laplacian_1d;
 use facetsetfem_core::assemble::CsrMatrix;
 use facetsetfem_core::solver::reduce::BLOCK;
 use facetsetfem_core::solver::{CpuParallel, CpuSerial, LinearBackend};
-use facetsetfem_cuda::CudaBackend;
-
-/// GPU が使えなければ `None`。使えなければテストは黙って通す。
-fn gpu() -> Option<CudaBackend> {
-    if facetsetfem_cuda::devices()
-        .iter()
-        .all(|d| !d.supports_f64())
-    {
-        eprintln!("倍精度が使える GPU が無いので飛ばします");
-        return None;
-    }
-    match CudaBackend::new(0) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            eprintln!("GPU を初期化できないので飛ばします: {e}");
-            None
-        }
-    }
-}
-
-macro_rules! gpu_or_skip {
-    () => {
-        match gpu() {
-            Some(b) => b,
-            None => return,
-        }
-    };
-}
 
 /// 丸めが効きやすい、桁の散らばった試験ベクトル。
 fn spread(n: usize, seed: f64) -> Vec<f64> {

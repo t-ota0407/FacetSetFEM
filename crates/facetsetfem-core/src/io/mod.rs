@@ -5,6 +5,7 @@
 
 pub mod json;
 pub mod nastran;
+pub(crate) mod output;
 pub mod vtu;
 
 pub use nastran::{ReadReport, read_nastran};

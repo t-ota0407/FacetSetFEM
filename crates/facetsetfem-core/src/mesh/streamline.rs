@@ -42,7 +42,7 @@
 //! 面を越えて隣を辿れる。始点の探索は[一様格子](crate::mesh::CellGrid)で候補を絞る。
 
 use crate::element::tet4;
-use crate::error::{FacetSetFemError, Result};
+use crate::error::{ErrorKind, FacetSetFemError, Result};
 use crate::geom::{dot, norm, sub};
 use crate::mesh::Mesh;
 use crate::mesh::spatial::CellGrid;
@@ -275,6 +275,23 @@ impl Navigator {
                 "Wrong length of the element values: {} given, but 3 × {n_elements} expected",
                 "要素値の長さが合いません: {} 個ですが 3 × {n_elements} であるべきです",
                 field.len()
+            )));
+        }
+        // 負だと最後の歩幅が負になり、場と逆向きに進んでしまう（NaN は判定が効かない）
+        if options.max_length.is_nan() || options.max_length <= 0.0 {
+            return Err(FacetSetFemError::new(
+                ErrorKind::Case,
+                crate::tr!(
+                    "The maximum length of a streamline must be positive ({} was given)",
+                    "流線の長さの上限は正の数で指定してください（{} が渡されました）",
+                    options.max_length
+                ),
+            )
+            .with_hint(crate::tr!(
+                "Leave max_length out to follow the streamline to the surface. \
+                 To trace against the current, use direction=\"backward\"",
+                "max_length を省けば、表面に着くまで追いかけます。電流と逆向きにたどるなら \
+                 direction=\"backward\" を使ってください"
             )));
         }
         let sign = options.direction.sign();
@@ -537,6 +554,16 @@ mod tests {
         assert!((line.length - 0.3).abs() < 1e-12);
         let last = &line.points[line.points.len() - 3..];
         assert!((last[0] - 0.35).abs() < 1e-12, "終点 {last:?}");
+
+        // 負の上限は、以前は場と逆向きに進んだ線を返した
+        for max_length in [-0.3, 0.0, f64::NAN] {
+            let options = TraceOptions {
+                max_length,
+                ..Default::default()
+            };
+            let e = nav.trace(&mesh, &field, [0.05, 0.5, 0.5], &options);
+            assert_eq!(e.unwrap_err().kind(), ErrorKind::Case);
+        }
     }
 
     #[test]

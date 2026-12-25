@@ -523,3 +523,57 @@ def test_the_wheel_declares_everything_the_package_imports(repo_root):
     needed = {_DISTRIBUTION_OF[name] for name in imported}
     assert needed <= declared, f"pyproject.toml に足りない依存: {sorted(needed - declared)}"
     assert declared <= needed, f"使っていない依存: {sorted(declared - needed)}"
+
+
+def test_a_sweep_can_be_cancelled_between_and_during_cases(slab_study):
+    """`cancelled` は解いている途中でも効き、残りのケースを解かない。"""
+    calls = []
+
+    def cancelled() -> bool:
+        calls.append(1)
+        return len(calls) > 5  # 1 ケース目の反復の途中
+
+    with pytest.raises(facetsetfem.SolverCancelled):
+        facetsetfem.sweep(slab_study, {"sigma.3": [0.3, 0.35]}, keep_going=True, cancelled=cancelled)
+    assert len(calls) == 6
+
+
+def test_closing_the_dialog_stops_the_sweep(main_window, sample_bdf, monkeypatch):
+    """途中で閉じたら計算を止める。始めた後の編集は、残りのケースに混ざらない。
+
+    以前は見えないところで計算が続き、そのままウィンドウを閉じるとプロセスが異常終了した
+    （終了コード 127）。また、続いている計算が編集後の条件を拾い、1 つの表の途中から
+    違う導電率の結果が並んだ。
+    """
+    import threading
+
+    from facetsetfem.gui import sweep_dialog
+
+    window = main_window
+    window.open_mesh(sample_bdf, "mm")
+    for pid, sigma in SLAB_SIGMA.items():
+        window.session.set_conductivity(pid, sigma)
+    window.session.add_electrode("E1", "anode", CURRENT, [101])
+    window.session.add_electrode("E2", "cathode", CURRENT, [201])
+
+    seen = {}
+    started = threading.Event()
+
+    def slow_sweep(study, parameters, *, cancelled, **_kwargs):
+        started.set()
+        while not cancelled():  # 閉じるまで終わらない計算
+            threading.Event().wait(0.01)
+        seen["sigma"] = {m.pid: m.sigma for m in study.materials}
+        raise facetsetfem.SolverCancelled("")
+
+    monkeypatch.setattr(sweep_dialog, "sweep", slow_sweep)
+    dialog = sweep_dialog.SweepDialog(window)
+    dialog.values.setText("1, 2")
+    dialog.start()
+    assert started.wait(10)
+    window.session.set_conductivity(3, 9.9)
+    dialog.reject()
+
+    assert not dialog._thread.isRunning()
+    assert seen["sigma"] == SLAB_SIGMA, "始めたときの条件で解く"
+    assert "中断" in window.log_view.toPlainText()

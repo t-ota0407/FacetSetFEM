@@ -276,6 +276,36 @@ fn the_analysis_runs_end_to_end_on_second_order_elements() {
 }
 
 #[test]
+fn the_run_summary_uses_the_largest_value_inside_the_elements() {
+    // `results` の最大だけが要素の中心の値で、同じ JSON の領域統計と食い違っていた（SPEC §5.1）
+    let mesh = elevate(&patch_slab(10, 6)).unwrap();
+    let case = case_for(301, Preconditioner::Jacobi);
+    let analysis = analyse(&mesh, &case, None).unwrap();
+    let stats = analysis.region_stats(&mesh, &case).unwrap();
+    let largest = stats
+        .iter()
+        .map(|s| s.current_density.max)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let centre = analysis
+        .fields
+        .j_magnitude
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(centre < largest, "中心の値では最大を過小評価する");
+    let provenance = facetsetfem_core::Provenance::capture();
+    let text = analysis
+        .summary_json(&mesh, &case, &provenance)
+        .unwrap()
+        .to_pretty_string();
+    let mut expected = facetsetfem_core::io::json::Json::object();
+    expected.set("j_magnitude_max_A_per_m2", largest);
+    let line = expected.to_pretty_string();
+    let line = line.lines().nth(1).unwrap().trim();
+    assert!(text.contains(line), "{line} が実行サマリにありません");
+}
+
+#[test]
 fn the_energy_balance_holds_where_the_field_varies_inside_elements() {
     // 小さな電極の縁では E が要素内で大きく変わる。消費電力を中心の 1 点で数えると
     // ∫σ|E|²dΩ と fᵀφ が合わず、保存則の検査（許容 1e-6）が誤った警告を出す

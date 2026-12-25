@@ -169,7 +169,8 @@ impl PySolution {
         view2(slf.as_any(), &slf.get().inner.fields.current_density, 3)
     }
 
-    /// |E| [V/m]、`(n_elements,)`。**最大値の評価にはこの要素値を使うこと**。
+    /// |E| [V/m]、`(n_elements,)`。要素の中心の値で、**最大値の評価には `e_peak` を使うこと**
+    /// （1 次要素では同じ値。SPEC §5.1）。
     #[getter]
     fn e_magnitude<'py>(slf: &Bound<'py, Self>) -> Bound<'py, PyArray1<f64>> {
         view1(slf.as_any(), &slf.get().inner.fields.e_magnitude)

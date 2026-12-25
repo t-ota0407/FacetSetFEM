@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from .. import Case, SolverCancelled, Study
+from .. import Case, Mesh, SolverCancelled, Study
 
 __all__ = ["SolverThread"]
 
@@ -33,9 +33,11 @@ class SolverThread(QThread):
     #: 利用者が中断した（失敗ではないので別のシグナルにする。警告のダイアログを出さない）
     cancelled = Signal()
 
-    def __init__(self, case: Case, study: Study, parent=None) -> None:
+    def __init__(self, case: Case, study: Study, parent=None, mesh: Mesh | None = None) -> None:
         super().__init__(parent)
         self._case = case
+        #: 解いているメッシュ。解いている間に別のモデルが開かれたら、結果は受け取らない
+        self.mesh = mesh
         #: `case` を組み立てたときの解析条件の写し。解いている間に利用者が条件を
         #: 編集しても、結果には解いた条件のほうを添える（実行サマリ。SPEC §5.5）
         self.study = study

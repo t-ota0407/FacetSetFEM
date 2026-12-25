@@ -513,6 +513,8 @@ JA: dict[str, str] = {
     'Fit the colour range to the shown regions': '色の範囲を表示中の領域に合わせる',
     'Normally the colour range covers the whole model, so the same colour means the\nsame value everywhere. Turn this on to use only the regions that are not hidden\n(e.g. to look inside the brain when the skin has much larger values).': 'ふだんは色の範囲をモデル全体で決めるので、同じ色はどこでも同じ値を指します。\n入れると、非表示にしていない領域だけで決めます\n（皮膚の値がずっと大きいときに、脳の中を見分けたい場合など）。',
     'Available when some regions are transparent or hidden (eye icons in the tree).': '領域を半透明・非表示にしたときに使えます（ツリーの目のアイコン）。',
+    'The model changed while solving, so that solve was cancelled': '求解中にモデルが変わったので、その計算を中断しました',
+    'The parameter study was cancelled': 'パラメータスタディを中断しました',
     # --- 完全電極モデル（M11。SPEC §2.5）
     'The measured resistance must be a positive finite value: {value}': '実測の抵抗は正の有限値にしてください: {value}',
     'Give the inter-electrode resistance measured with the stimulator in Ω': '刺激装置で測った電極間抵抗を Ω で渡してください',

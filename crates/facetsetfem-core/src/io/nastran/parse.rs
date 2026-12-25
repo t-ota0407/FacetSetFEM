@@ -18,7 +18,7 @@ use crate::error::{ErrorKind, FacetSetFemError, Result, format_sample_list};
 use crate::mesh::{ElemId, ElementBlock, IdMap, Mesh, NodeId, NodeIndex, Nodes, PropId, Property};
 use crate::provenance::HashingReader;
 use crate::units::LengthUnit;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -702,13 +702,14 @@ impl Builder {
         // --- プロパティの参照整合性 ---
         let mut solid_properties: Vec<Property> = Vec::new();
         let mut shell_properties: Vec<Property> = Vec::new();
-        let mut used: BTreeMap<PropId, bool> = BTreeMap::new();
+        // 同じ PID をソリッドとシェルの両方が使っていれば、両方の一覧に載せる
+        let mut used: BTreeSet<(PropId, bool)> = BTreeSet::new();
         for block in solids.iter().chain(shells.iter()) {
             for &pid in block.pids() {
-                used.insert(pid, block.kind().is_solid());
+                used.insert((pid, block.kind().is_solid()));
             }
         }
-        for (&pid, &is_solid) in &used {
+        for &(pid, is_solid) in &used {
             match properties.get(&pid) {
                 Some(p) => {
                     let expected = if is_solid { "PSOLID" } else { "PSHELL" };
@@ -754,7 +755,7 @@ impl Builder {
         }
         let unused: Vec<String> = properties
             .keys()
-            .filter(|pid| !used.contains_key(pid))
+            .filter(|&&pid| !used.contains(&(pid, true)) && !used.contains(&(pid, false)))
             .map(|pid| pid.to_string())
             .collect();
         if !unused.is_empty() {
@@ -927,12 +928,12 @@ fn check_isoparametric_geometry(mesh: &Mesh) -> Result<()> {
             let card = kind.card_name();
             let order = match kind {
                 ElementKind::Hex8 => crate::tr!(
-                    "G1–G4 form the bottom face and G5–G8 lie directly above them (counterclockwise seen from the bottom face)",
-                    "G1〜G4 が底面、G5〜G8 がその真上（底面から見て反時計回り）"
+                    "G1–G4 form the bottom face, counterclockwise when seen from the G5–G8 side, and G5–G8 lie directly above them",
+                    "G1〜G4 が底面（G5〜G8 の側から見て反時計回り）、G5〜G8 がその真上"
                 ),
                 _ => crate::tr!(
-                    "G1–G3 form the bottom face and G4–G6 lie directly above them (counterclockwise seen from the bottom face)",
-                    "G1〜G3 が底面、G4〜G6 がその真上（底面から見て反時計回り）"
+                    "G1–G3 form the bottom face, counterclockwise when seen from the G4–G6 side, and G4–G6 lie directly above them",
+                    "G1〜G3 が底面（G4〜G6 の側から見て反時計回り）、G4〜G6 がその真上"
                 ),
             };
             return Err(FacetSetFemError::model(crate::tr!(
@@ -1289,6 +1290,70 @@ PSOLID,1,1
         assert!(s.contains("一部だけ"), "{s}");
         assert!(s.contains("G6") && s.contains("G9"), "{s}");
         assert!(!s.contains("G7"), "{s}");
+    }
+
+    #[test]
+    fn signed_coordinates_in_free_format_are_kept() {
+        // 行末の `+1.0` を継続マーカーとみなして捨て、z が黙って 0 になっていた
+        let text = "\
+GRID,1,,+0.5,0.0,-1.0
+GRID,2,,1.0,0.0,-1.0
+GRID,3,,0.0,+1.0,-1.0
+GRID,4,,0.0,0.0,+1.0
+CTETRA,1,1,1,2,3,4
+";
+        let (mesh, _) = read(text, LengthUnit::Meter).unwrap();
+        assert_eq!(mesh.nodes.coord(0), [0.5, 0.0, -1.0]);
+        assert_eq!(mesh.nodes.coord(2), [0.0, 1.0, -1.0]);
+        assert_eq!(mesh.nodes.coord(3), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn blank_fields_before_a_continuation_do_not_shift_the_next_line() {
+        // B の z を空欄にした座標系。以前は C の x が B の z に入り、節点が黙って別の場所に置かれた
+        let model = |b_z: &str| {
+            format!(
+                "GRID,1,1,0.0,0.0,0.0\nGRID,2,1,1.0,0.0,0.0\nGRID,3,1,0.0,1.0,0.0\n\
+                 GRID,4,1,0.0,0.0,1.0\nCTETRA,1,1,1,2,3,4\n\
+                 CORD2R,1,0,0.,0.,0.,0.,1.,{b_z}\n,1.,0.,2.\n"
+            )
+        };
+        let (blank, _) = read(&model(""), LengthUnit::Meter).unwrap();
+        let (zero, _) = read(&model("0."), LengthUnit::Meter).unwrap();
+        assert_eq!(blank.nodes.coords(), zero.nodes.coords());
+
+        // THETA は構造用の欄。空欄の G4 に入れて「中点が一部だけ」と言わない
+        let text = format!("{TET10_GRIDS}CTETRA,10,1,1,2,3,4\nCTRIA6,101,101,1,2,3,,,\n,0.0\n");
+        let (mesh, _) = read(&text, LengthUnit::Meter).unwrap();
+        assert_eq!(mesh.shells[0].kind(), ElementKind::Tria3);
+    }
+
+    #[test]
+    fn a_pid_used_by_solids_and_shells_is_listed_for_both() {
+        let text = "\
+GRID,1,,0.0,0.0,0.0
+GRID,2,,1.0,0.0,0.0
+GRID,3,,0.0,1.0,0.0
+GRID,4,,0.0,0.0,1.0
+CTETRA,1,7,1,2,3,4
+CTRIA3,2,7,1,3,2
+PSOLID,7,1
+";
+        let (mesh, report) = read(text, LengthUnit::Meter).unwrap();
+        assert_eq!(mesh.solid_properties.len(), 1);
+        assert_eq!(mesh.shell_properties.len(), 1);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(
+            report.warnings[0].contains("シェル"),
+            "{:?}",
+            report.warnings
+        );
+        // 書き出したものを読み直せる（同じ PID を PSOLID と PSHELL の両方で定義しない）
+        let path = std::env::temp_dir().join(format!("facetsetfem-pid-{}.bdf", std::process::id()));
+        super::super::write_nastran(&path, &mesh, &[], LengthUnit::Meter).unwrap();
+        let (again, _) = read_nastran(&path, LengthUnit::Meter).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(again.solid_properties, mesh.solid_properties);
     }
 
     #[test]

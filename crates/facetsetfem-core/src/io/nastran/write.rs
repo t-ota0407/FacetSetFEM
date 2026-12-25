@@ -23,6 +23,7 @@
 
 use crate::element::ElementKind;
 use crate::error::{FacetSetFemError, Result};
+use crate::io::output::write_file;
 use crate::mesh::topology::FaceTrace;
 use crate::mesh::{ElemId, Mesh, PropId};
 use crate::units::LengthUnit;
@@ -78,39 +79,17 @@ pub fn write_nastran(
                 set.name
             ))
             .with_hint(crate::tr!(
-                "Choose a PID that is not used yet (for example, from facetsetfem's free_pids)",
-                "まだ使われていない PID を選んでください（free_pids で候補を出せます）"
+                "Choose a PID that is not used yet, or leave the PIDs out so that they are \
+                 numbered after the largest PID in the mesh",
+                "まだ使われていない PID を選ぶか、PID の指定を省いて、メッシュのいちばん大きい \
+                 PID の次から自動で振らせてください"
             )));
         }
     }
 
-    let file = std::fs::File::create(path).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Cannot create the Nastran file",
-                "Nastran ファイルを作成できません"
-            ),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check that the output directory exists and that you have write permission",
-            "出力先のディレクトリが存在し、書き込み権限があるかを確認してください"
-        ))
-    })?;
-    let mut w = std::io::BufWriter::new(file);
-    let io_err = |e: std::io::Error| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Failed to write the Nastran file",
-                "Nastran ファイルの書き込みに失敗しました"
-            ),
-            e,
-        )
-    };
-    write_all(&mut w, mesh, extra, unit).map_err(io_err)?;
-    w.flush().map_err(io_err)
+    write_file(path, ("Nastran file", "Nastran ファイル"), |w| {
+        write_all(w, mesh, extra, unit)
+    })
 }
 
 fn write_all(
@@ -122,7 +101,11 @@ fn write_all(
     // コメントは ASCII に限る（データ行と同じく、読む側の文字コードに依らないように）
     writeln!(w, "$ Written by FacetSetFEM {}", env!("CARGO_PKG_VERSION"))?;
     if let Some(source) = &mesh.source {
-        writeln!(w, "$ Source mesh: {}", source.display())?;
+        writeln!(
+            w,
+            "$ Source mesh: {}",
+            ascii_comment(&source.display().to_string())
+        )?;
     }
     writeln!(w, "$ Length unit: {}", unit.symbol())?;
     for set in extra {
@@ -154,7 +137,10 @@ fn write_all(
     for p in &mesh.solid_properties {
         writeln!(w, "PSOLID,{},{}", p.pid, p.mid.unwrap_or(p.pid))?;
     }
-    for p in &mesh.shell_properties {
+    let is_solid = |pid: PropId| mesh.solid_properties.iter().any(|p| p.pid == pid);
+    // ソリッドと同じ PID のシェルには PSHELL を書かない（PSOLID と PSHELL の両方で
+    // 同じ PID を定義したファイルは読めない。SPEC §3.1）
+    for p in mesh.shell_properties.iter().filter(|p| !is_solid(p.pid)) {
         writeln!(w, "PSHELL,{},{},1.0", p.pid, p.mid.unwrap_or(p.pid))?;
     }
     for set in extra {

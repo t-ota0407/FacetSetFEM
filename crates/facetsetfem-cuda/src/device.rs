@@ -10,7 +10,7 @@
 
 use crate::error::cuda_error;
 use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaStream};
-use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+use cudarc::nvrtc::{CompileOptions, Ptx, compile_ptx_with_opts};
 use facetsetfem_core::error::{FacetSetFemError, Result};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,6 +43,60 @@ impl DeviceInfo {
     pub fn supports_f64(&self) -> bool {
         self.compute_capability >= MIN_COMPUTE_CAPABILITY
     }
+
+    /// 開いたコンテキストから素性を調べる。
+    fn query(ctx: &CudaContext, ordinal: usize) -> Result<Self> {
+        let (free_memory, total_memory) = memory(ctx)?;
+        Ok(Self {
+            ordinal,
+            name: ctx
+                .name()
+                .unwrap_or_else(|_| facetsetfem_core::tr!("Unknown GPU", "不明な GPU")),
+            compute_capability: ctx.compute_capability().map_err(|e| {
+                cuda_error(
+                    facetsetfem_core::tr!(
+                        "Could not get the Compute Capability",
+                        "Compute Capability を取得できませんでした"
+                    ),
+                    &e,
+                )
+            })?,
+            total_memory,
+            free_memory,
+        })
+    }
+}
+
+/// （空き, 総量）の VRAM [byte]。
+fn memory(ctx: &CudaContext) -> Result<(usize, usize)> {
+    ctx.mem_get_info().map_err(|e| {
+        cuda_error(
+            facetsetfem_core::tr!(
+                "Could not get the free VRAM",
+                "空き VRAM を取得できませんでした"
+            ),
+            &e,
+        )
+    })
+}
+
+/// GPU `ordinal` のコンテキストを開く。
+fn open(ordinal: usize) -> Result<Arc<CudaContext>> {
+    CudaContext::new(ordinal).map_err(|e| {
+        cuda_error(
+            facetsetfem_core::tr!(
+                "Could not initialize GPU {ordinal}",
+                "GPU {ordinal} を初期化できませんでした"
+            ),
+            &e,
+        )
+        .with_hint(facetsetfem_core::tr!(
+            "Check that the NVIDIA driver is installed and that the GPU is not occupied by \
+             another process (nvidia-smi)",
+            "NVIDIA ドライバが入っているか、GPU が他のプロセスに占有されていないか\
+             確認してください（nvidia-smi）"
+        ))
+    })
 }
 
 /// CUDA ドライバの共有ライブラリ（Windows は `nvcuda.dll`、Linux は `libcuda.so`）を読み込めるか。
@@ -84,29 +138,25 @@ pub(crate) fn nvrtc_missing_reason() -> String {
     )
 }
 
-/// 見えている GPU を列挙する。CUDA が無い環境（ドライバが入っていない場合を含む）では空を返す。
-pub fn devices() -> Vec<DeviceInfo> {
+/// 見えている GPU を 1 枚ずつ調べる。CUDA が無い環境（ドライバが入っていない場合を含む）では空を返す。
+///
+/// **開けなかった GPU もエラーとして含める。** 落とすと、ほかのプロセスに占有されているだけの
+/// GPU が「見つからない」と報告されてしまう。
+pub fn probe_devices() -> Vec<Result<DeviceInfo>> {
     if !driver_present() {
         return Vec::new();
     }
     let Ok(count) = CudaContext::device_count() else {
         return Vec::new();
     };
-    (0..count.max(0) as usize).filter_map(probe).collect()
+    (0..count.max(0) as usize)
+        .map(|ordinal| DeviceInfo::query(&*open(ordinal)?, ordinal))
+        .collect()
 }
 
-fn probe(ordinal: usize) -> Option<DeviceInfo> {
-    let ctx = CudaContext::new(ordinal).ok()?;
-    let (free_memory, total_memory) = ctx.mem_get_info().ok()?;
-    Some(DeviceInfo {
-        ordinal,
-        name: ctx
-            .name()
-            .unwrap_or_else(|_| facetsetfem_core::tr!("Unknown GPU", "不明な GPU")),
-        compute_capability: ctx.compute_capability().ok()?,
-        total_memory,
-        free_memory,
-    })
+/// 使える状態の GPU を列挙する（[`probe_devices`] のうち、調べられたもの）。
+pub fn devices() -> Vec<DeviceInfo> {
+    probe_devices().into_iter().flatten().collect()
 }
 
 /// 初期化済みのデバイス（デバイス番号ごとに 1 つ）。プロセスが終わるまで持ち続ける。
@@ -148,7 +198,7 @@ pub struct Device {
     pub(crate) block_dot: CudaFunction,
     /// モジュールを生かしておく（関数はモジュールから借りている）
     _module: Arc<CudaModule>,
-    _ctx: Arc<CudaContext>,
+    ctx: Arc<CudaContext>,
 }
 
 impl std::fmt::Debug for Device {
@@ -199,38 +249,8 @@ impl Device {
                 ),
             );
         }
-        let ctx = CudaContext::new(ordinal).map_err(|e| {
-            cuda_error(
-                facetsetfem_core::tr!(
-                    "Could not initialize GPU {ordinal}",
-                    "GPU {ordinal} を初期化できませんでした"
-                ),
-                &e,
-            )
-            .with_hint(facetsetfem_core::tr!(
-                "Check that the NVIDIA driver is installed and that the GPU is not occupied by \
-                 another process (nvidia-smi)",
-                "NVIDIA ドライバが入っているか、GPU が他のプロセスに占有されていないか\
-                 確認してください（nvidia-smi）"
-            ))
-        })?;
-        let info = DeviceInfo {
-            ordinal,
-            name: ctx
-                .name()
-                .unwrap_or_else(|_| facetsetfem_core::tr!("Unknown GPU", "不明な GPU")),
-            compute_capability: ctx.compute_capability().map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Could not get the Compute Capability",
-                        "Compute Capability を取得できませんでした"
-                    ),
-                    &e,
-                )
-            })?,
-            total_memory: ctx.total_mem().unwrap_or(0),
-            free_memory: ctx.mem_get_info().map(|(free, _)| free).unwrap_or(0),
-        };
+        let ctx = open(ordinal)?;
+        let info = DeviceInfo::query(&ctx, ordinal)?;
         if !info.supports_f64() {
             let (major, minor) = info.compute_capability;
             let (rmajor, rminor) = MIN_COMPUTE_CAPABILITY;
@@ -249,33 +269,7 @@ impl Device {
             )));
         }
 
-        let ptx = compile_ptx_with_opts(
-            KERNELS,
-            CompileOptions {
-                // 積和を FMA にまとめると CPU と結果が変わる（kernels.cu の説明を参照）。
-                // カーネル側でも __dmul_rn / __dadd_rn を明示しているが、二重に止める
-                fmad: Some(false),
-                // 非正規化数をゼロに丸めない。除算・平方根も正しく丸める
-                ftz: Some(false),
-                prec_div: Some(true),
-                prec_sqrt: Some(true),
-                use_fast_math: Some(false),
-                ..Default::default()
-            },
-        )
-        .map_err(|e| {
-            FacetSetFemError::internal(facetsetfem_core::tr!(
-                "Failed to compile the CUDA kernels: {e}",
-                "CUDA カーネルのコンパイルに失敗しました: {e}"
-            ))
-            .with_hint(facetsetfem_core::tr!(
-                "nvrtc from the CUDA Toolkit may not be found. Check that CUDA_PATH is set",
-                "CUDA Toolkit の nvrtc が見つからない可能性があります。\
-                 CUDA_PATH が通っているか確認してください"
-            ))
-        })?;
-
-        let module = ctx.load_module(ptx).map_err(|e| {
+        let module = ctx.load_module(compile_kernels()?).map_err(|e| {
             cuda_error(
                 facetsetfem_core::tr!(
                     "Could not load the CUDA module",
@@ -309,7 +303,7 @@ impl Device {
             block_dot: load("facetsetfem_block_dot")?,
             info,
             _module: module,
-            _ctx: ctx,
+            ctx,
         })
     }
 
@@ -320,14 +314,35 @@ impl Device {
 
     /// いまの空き VRAM [byte]。
     pub fn free_memory(&self) -> Result<usize> {
-        self._ctx.mem_get_info().map(|(free, _)| free).map_err(|e| {
-            cuda_error(
-                facetsetfem_core::tr!(
-                    "Could not get the free VRAM",
-                    "空き VRAM を取得できませんでした"
-                ),
-                &e,
-            )
-        })
+        Ok(memory(&self.ctx)?.0)
     }
+}
+
+/// カーネルのソースを NVRTC でコンパイルする。
+fn compile_kernels() -> Result<Ptx> {
+    compile_ptx_with_opts(
+        KERNELS,
+        CompileOptions {
+            // 積和を FMA にまとめると CPU と結果が変わる（kernels.cu の説明を参照）。
+            // カーネル側でも __dmul_rn / __dadd_rn を明示しているが、二重に止める
+            fmad: Some(false),
+            // 非正規化数をゼロに丸めない。除算・平方根も正しく丸める
+            ftz: Some(false),
+            prec_div: Some(true),
+            prec_sqrt: Some(true),
+            use_fast_math: Some(false),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| {
+        FacetSetFemError::internal(facetsetfem_core::tr!(
+            "Failed to compile the CUDA kernels: {e}",
+            "CUDA カーネルのコンパイルに失敗しました: {e}"
+        ))
+        .with_hint(facetsetfem_core::tr!(
+            "nvrtc from the CUDA Toolkit may not be found. Check that CUDA_PATH is set",
+            "CUDA Toolkit の nvrtc が見つからない可能性があります。\
+             CUDA_PATH が通っているか確認してください"
+        ))
+    })
 }

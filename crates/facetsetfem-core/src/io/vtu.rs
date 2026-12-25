@@ -14,6 +14,7 @@
 
 use crate::element::WedgeOrder;
 use crate::error::{FacetSetFemError, Result};
+use crate::io::output::{create_file, write_error};
 use crate::mesh::Mesh;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -228,33 +229,10 @@ pub fn write_vtu(
         entries.push(Entry::new(&a.name, a.n_components, a.values));
     }
 
-    let file = File::create(path).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!("Cannot create the VTU file", "VTU ファイルを作成できません"),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check that the output directory exists and that you have write permission",
-            "出力先のディレクトリが存在し、書き込み権限があるかを確認してください"
-        ))
-    })?;
+    let what = ("VTU file", "VTU ファイル");
+    let file = create_file(path, what)?;
     let mut out = Out::new(BufWriter::with_capacity(1 << 20, file));
-
-    let io_err = |e: std::io::Error| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Failed to write the VTU file",
-                "VTU ファイルの書き込みに失敗しました"
-            ),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check the free disk space",
-            "ディスクの空き容量を確認してください"
-        ))
-    };
+    let io_err = |e: std::io::Error| write_error(path, what, e);
 
     // --- XML ヘッダ ---
     let mut placeholders: Vec<u64> = Vec::with_capacity(entries.len());

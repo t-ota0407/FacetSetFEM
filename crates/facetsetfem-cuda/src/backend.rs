@@ -6,8 +6,9 @@
 //! # VRAM 常駐
 //!
 //! CSR（row_ptr / col_idx / values）と作業ベクトルは最初に一度だけ転送し、
-//! **反復の間はホストへ戻さない**。ホストへ落ちるのは内積・総和の結果という
-//! スカラーだけで、その 1 個のためだけに毎反復 4 KB 以下の転送が 1 回入る。
+//! **反復の間はホストへ戻さない**。毎反復ホストへ落ちるのは、内積・総和の最後の 1 段
+//! （ブロック和が 512 個以下、4 KB 以下）だけ。例外は AMG の最粗レベルで、数百行の密な
+//! 直接法をホストで解くために、V サイクルごとに右辺と解が 1 往復する（SPEC §4.5）。
 //!
 //! # ビット単位一致
 //!
@@ -17,27 +18,12 @@
 
 use crate::device::{Device, THREADS};
 use crate::error::cuda_error;
-use cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg};
+use cudarc::driver::{CudaSlice, DeviceRepr, LaunchConfig, PushKernelArg};
 use facetsetfem_core::assemble::CsrMatrix;
 use facetsetfem_core::error::{FacetSetFemError, Result};
 use facetsetfem_core::solver::LinearBackend;
 use facetsetfem_core::solver::reduce::{self, BLOCK};
 use std::sync::Arc;
-
-/// CSR の転送に失敗したときのエラー。VRAM 不足が圧倒的に多いので、そう書く。
-///
-/// `what` は（英語, 日本語）の組。エラーのときだけ片方を選ぶ。
-fn upload_err(what: (&str, &str), e: &cudarc::driver::DriverError) -> FacetSetFemError {
-    let message = if facetsetfem_core::i18n::is_ja() {
-        format!("{}を VRAM へ転送できませんでした", what.1)
-    } else {
-        format!("Could not transfer the {} to VRAM", what.0)
-    };
-    cuda_error(message, e).with_hint(facetsetfem_core::tr!(
-        "VRAM may be insufficient. backend: cpu_parallel solves using main memory only",
-        "VRAM が足りない可能性があります。backend: cpu_parallel なら主記憶だけで解けます"
-    ))
-}
 
 /// VRAM 上の CSR 行列。
 #[derive(Debug)]
@@ -50,18 +36,37 @@ pub struct CudaCsr {
     n_cols: usize,
 }
 
-impl CudaCsr {
-    /// VRAM 上での大きさ [byte]。
-    pub fn bytes(&self) -> usize {
-        self.row_ptr.len() * 8 + self.col_idx.len() * 4 + self.values.len() * 8
-    }
-}
-
 /// VRAM 上のベクトル。
 #[derive(Debug)]
 pub struct CudaVector {
     data: CudaSlice<f64>,
     len: usize,
+}
+
+/// カーネルを 1 回起動する。`$items` は処理する要素（または行・ブロック）の数。
+///
+/// 引数は **`kernels.cu` の宣言と同じ順・同じ型**で並べる。型は Rust 側では確かめられないので、
+/// カーネルの宣言を変えたら呼び出しも直すこと。
+macro_rules! launch {
+    ($backend:expr, $kernel:ident, $items:expr, $($arg:expr),+ $(,)?) => {{
+        let device = &$backend.device;
+        let mut builder = device.stream.launch_builder(&device.$kernel);
+        $(builder.arg($arg);)+
+        // SAFETY: 引数は `kernels.cu` の宣言と同じ並び。長さは呼ぶ前に `same_len` で
+        // 揃えてあり、カーネルは渡した要素数の外を触らない
+        unsafe { builder.launch(CudaBackend::config($items)) }
+            .map(|_| ())
+            .map_err(|e| {
+                cuda_error(
+                    facetsetfem_core::tr!(
+                        "Failed to launch the {} kernel",
+                        "{} のカーネル起動に失敗しました",
+                        stringify!($kernel)
+                    ),
+                    &e,
+                )
+            })
+    }};
 }
 
 /// CUDA バックエンド。
@@ -117,28 +122,10 @@ impl CudaBackend {
             )
         })?;
         let (n64, block64) = (n as u64, BLOCK as u64);
-        let cfg = Self::config(blocks);
-        let launch = match second {
-            Some(y) => {
-                let mut b = self.device.stream.launch_builder(&self.device.block_dot);
-                b.arg(&n64).arg(&block64).arg(v).arg(y).arg(&mut out);
-                unsafe { b.launch(cfg) }
-            }
-            None => {
-                let mut b = self.device.stream.launch_builder(&self.device.block_sum);
-                b.arg(&n64).arg(&block64).arg(v).arg(&mut out);
-                unsafe { b.launch(cfg) }
-            }
-        };
-        launch.map_err(|e| {
-            cuda_error(
-                facetsetfem_core::tr!(
-                    "Failed to launch the reduction kernel",
-                    "リダクションのカーネル起動に失敗しました"
-                ),
-                &e,
-            )
-        })?;
+        match second {
+            Some(y) => launch!(self, block_dot, blocks, &n64, &block64, v, y, &mut out)?,
+            None => launch!(self, block_sum, blocks, &n64, &block64, v, &mut out)?,
+        }
         Ok(out)
     }
 
@@ -153,7 +140,25 @@ impl CudaBackend {
             let n = current.len();
             current = self.block_reduce(&current, None, n)?;
         }
-        let host = self.device.stream.clone_dtoh(&current).map_err(|e| {
+        Ok(reduce::sum(&self.read_back(&current)?))
+    }
+
+    /// 総和（`second` があれば内積）を CPU とビット単位で同じ値で求める。
+    fn reduce(&self, v: &CudaVector, second: Option<&CudaVector>) -> Result<f64> {
+        if v.len == 0 {
+            return Ok(0.0);
+        }
+        let partial = self.block_reduce(&v.data, second.map(|y| &y.data), v.len)?;
+        if v.len <= BLOCK {
+            // CPU 側は 1 ブロックの結果をそのまま返す（総和の再帰に入らない）
+            return Ok(self.read_back(&partial)?[0]);
+        }
+        self.finish(partial)
+    }
+
+    /// リダクションの結果をホストへ取り出す。
+    fn read_back(&self, values: &CudaSlice<f64>) -> Result<Vec<f64>> {
+        let host = self.device.stream.clone_dtoh(values).map_err(|e| {
             cuda_error(
                 facetsetfem_core::tr!(
                     "Could not retrieve the reduction result",
@@ -163,7 +168,21 @@ impl CudaBackend {
             )
         })?;
         self.sync()?;
-        Ok(reduce::sum(&host))
+        Ok(host)
+    }
+
+    /// 行列の配列 1 本を VRAM へ転送する。`what` は（英語, 日本語）の組。
+    fn upload_part<T: DeviceRepr>(&self, host: &[T], what: (&str, &str)) -> Result<CudaSlice<T>> {
+        self.device.stream.clone_htod(host).map_err(|e| {
+            let (en, ja) = what;
+            cuda_error(
+                facetsetfem_core::tr!(
+                    "Could not transfer the {en} to VRAM",
+                    "{ja}を VRAM へ転送できませんでした"
+                ),
+                &e,
+            )
+        })
     }
 
     fn sync(&self) -> Result<()> {
@@ -210,17 +229,10 @@ impl LinearBackend for CudaBackend {
 
     fn upload_matrix(&self, a: &CsrMatrix) -> Result<CudaCsr> {
         let row_ptr: Vec<u64> = a.row_ptr().iter().map(|&v| v as u64).collect();
-        let stream = &self.device.stream;
         Ok(CudaCsr {
-            row_ptr: stream
-                .clone_htod(&row_ptr)
-                .map_err(|e| upload_err(("row pointers", "行ポインタ"), &e))?,
-            col_idx: stream
-                .clone_htod(a.col_idx())
-                .map_err(|e| upload_err(("column indices", "列番号"), &e))?,
-            values: stream
-                .clone_htod(a.values())
-                .map_err(|e| upload_err(("matrix values", "成分"), &e))?,
+            row_ptr: self.upload_part(&row_ptr, ("row pointers", "行ポインタ"))?,
+            col_idx: self.upload_part(a.col_idx(), ("column indices", "列番号"))?,
+            values: self.upload_part(a.values(), ("matrix values", "成分"))?,
             n_rows: a.n_rows(),
             n_cols: a.n_cols(),
         })
@@ -309,173 +321,59 @@ impl LinearBackend for CudaBackend {
         Self::same_len(a.n_cols, x.len)?;
         Self::same_len(a.n_rows, y.len)?;
         let n = a.n_rows as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.spmv);
-        b.arg(&n)
-            .arg(&a.row_ptr)
-            .arg(&a.col_idx)
-            .arg(&a.values)
-            .arg(&x.data)
-            .arg(&mut y.data);
-        unsafe { b.launch(Self::config(a.n_rows)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the SpMV kernel",
-                        "SpMV のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(
+            self,
+            spmv,
+            a.n_rows,
+            &n,
+            &a.row_ptr,
+            &a.col_idx,
+            &a.values,
+            &x.data,
+            &mut y.data,
+        )
     }
 
     fn axpy(&self, alpha: f64, x: &CudaVector, y: &mut CudaVector) -> Result<()> {
         Self::same_len(x.len, y.len)?;
         let n = x.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.axpy);
-        b.arg(&n).arg(&alpha).arg(&x.data).arg(&mut y.data);
-        unsafe { b.launch(Self::config(x.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the axpy kernel",
-                        "axpy のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, axpy, x.len, &n, &alpha, &x.data, &mut y.data)
     }
 
     fn xpby(&self, x: &CudaVector, beta: f64, y: &mut CudaVector) -> Result<()> {
         Self::same_len(x.len, y.len)?;
         let n = x.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.xpby);
-        b.arg(&n).arg(&x.data).arg(&beta).arg(&mut y.data);
-        unsafe { b.launch(Self::config(x.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the xpby kernel",
-                        "xpby のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, xpby, x.len, &n, &x.data, &beta, &mut y.data)
     }
 
     fn dot(&self, x: &CudaVector, y: &CudaVector) -> Result<f64> {
         Self::same_len(x.len, y.len)?;
-        if x.len == 0 {
-            return Ok(0.0);
-        }
-        let partial = self.block_reduce(&x.data, Some(&y.data), x.len)?;
-        if x.len <= BLOCK {
-            // CPU 側は dot_block の結果をそのまま返す（総和の再帰に入らない）
-            let host = self.device.stream.clone_dtoh(&partial).map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Could not retrieve the dot product result",
-                        "内積の結果を取り出せませんでした"
-                    ),
-                    &e,
-                )
-            })?;
-            self.sync()?;
-            return Ok(host[0]);
-        }
-        self.finish(partial)
+        self.reduce(x, Some(y))
     }
 
     fn sum(&self, x: &CudaVector) -> Result<f64> {
-        if x.len == 0 {
-            return Ok(0.0);
-        }
-        let partial = self.block_reduce(&x.data, None, x.len)?;
-        if x.len <= BLOCK {
-            let host = self.device.stream.clone_dtoh(&partial).map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Could not retrieve the sum result",
-                        "総和の結果を取り出せませんでした"
-                    ),
-                    &e,
-                )
-            })?;
-            self.sync()?;
-            return Ok(host[0]);
-        }
-        self.finish(partial)
+        self.reduce(x, None)
     }
 
     fn scale(&self, alpha: f64, x: &mut CudaVector) -> Result<()> {
         let n = x.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.scale);
-        b.arg(&n).arg(&alpha).arg(&mut x.data);
-        unsafe { b.launch(Self::config(x.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the scale kernel",
-                        "scale のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, scale, x.len, &n, &alpha, &mut x.data)
     }
 
     fn multiply(&self, a: &CudaVector, x: &CudaVector, y: &mut CudaVector) -> Result<()> {
         Self::same_len(a.len, x.len)?;
         Self::same_len(a.len, y.len)?;
         let n = a.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.multiply);
-        b.arg(&n).arg(&a.data).arg(&x.data).arg(&mut y.data);
-        unsafe { b.launch(Self::config(a.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the multiply kernel",
-                        "multiply のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, multiply, a.len, &n, &a.data, &x.data, &mut y.data)
     }
 
     fn shift(&self, delta: f64, x: &mut CudaVector) -> Result<()> {
         let n = x.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.shift);
-        b.arg(&n).arg(&delta).arg(&mut x.data);
-        unsafe { b.launch(Self::config(x.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the shift kernel",
-                        "shift のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, shift, x.len, &n, &delta, &mut x.data)
     }
 
     fn fill(&self, value: f64, x: &mut CudaVector) -> Result<()> {
         let n = x.len as u64;
-        let mut b = self.device.stream.launch_builder(&self.device.fill);
-        b.arg(&n).arg(&value).arg(&mut x.data);
-        unsafe { b.launch(Self::config(x.len)) }
-            .map(|_| ())
-            .map_err(|e| {
-                cuda_error(
-                    facetsetfem_core::tr!(
-                        "Failed to launch the fill kernel",
-                        "fill のカーネル起動に失敗しました"
-                    ),
-                    &e,
-                )
-            })
+        launch!(self, fill, x.len, &n, &value, &mut x.data)
     }
 }

@@ -18,6 +18,7 @@ use crate::case::{Backend, Case, ElectrodeRole, FaceLookup, ReferencePotential};
 use crate::contact::{self, ElectrodeState};
 use crate::error::{ErrorKind, FacetSetFemError, Result};
 use crate::io::json::Json;
+use crate::io::output::write_file;
 use crate::io::vtu::{DataArray, VtuData, VtuOptions, write_vtu};
 use crate::mesh::Mesh;
 use crate::mesh::topology::extract_surface;
@@ -29,6 +30,7 @@ use crate::provenance::Provenance;
 use crate::solver::backend::{CpuParallel, CpuSerial, LinearBackend};
 use crate::solver::cg::{CgReport, Gauge, ProgressFn};
 use crate::solver::external::{BackendSolver, LinearSolver};
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
@@ -266,6 +268,11 @@ impl Analysis {
         root.set("conservation", checks);
 
         let (phi_min, phi_max) = self.potential_range();
+        let largest = |value: &dyn Fn(usize) -> f64| {
+            (0..self.fields.volume.len())
+                .map(value)
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
         let mut results = Json::object();
         results
             .set("voltage_V", c.voltage)
@@ -275,21 +282,14 @@ impl Analysis {
             .set("contact_power_W", c.contact_power)
             .set("potential_min_V", phi_min)
             .set("potential_max_V", phi_max)
+            // 2 次要素では要素の中心ではなく要素内の最大で決める（領域統計と同じ。SPEC §5.1）
             .set(
                 "j_magnitude_max_A_per_m2",
-                self.fields
-                    .j_magnitude
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max),
+                largest(&|e| self.fields.j_peak_of(e)),
             )
             .set(
                 "e_magnitude_max_V_per_m",
-                self.fields
-                    .e_magnitude
-                    .iter()
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max),
+                largest(&|e| self.fields.e_peak_of(e)),
             );
         root.set("results", results);
 
@@ -338,19 +338,8 @@ impl Analysis {
 }
 
 fn write_json(path: &Path, json: &Json) -> Result<()> {
-    std::fs::write(path, json.to_pretty_string()).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Cannot write the run summary JSON",
-                "実行サマリ JSON を書き出せません"
-            ),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check that the output directory exists and that you have write permission",
-            "出力先のディレクトリが存在し、書き込み権限があるかを確認してください"
-        ))
+    write_file(path, ("run summary JSON", "実行サマリ JSON "), |w| {
+        w.write_all(json.to_pretty_string().as_bytes())
     })
 }
 
@@ -723,7 +712,7 @@ fn apply_reference(
 /// 解析結果を VTU として書き出す（SPEC §5.1 / §5.5）。
 ///
 /// 節点値と要素値の**両方**を出す。節点値は体積重み平均で平滑化されているため、
-/// 最大値の評価には要素値（`|E|`, `|J|`）を使うこと。
+/// 最大値の評価には要素値を使うこと（2 次要素では要素内の最大も別の配列で出す。SPEC §5.1）。
 pub fn write_analysis_vtu(
     path: impl AsRef<Path>,
     mesh: &Mesh,

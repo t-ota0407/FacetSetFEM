@@ -7,7 +7,9 @@
 //! 1000 万節点を読むため、カードは呼び出し側が用意した [`Card`] を使い回して
 //! 1 カードあたりのアロケーションを増やさない設計にしている。
 
-use super::field::{LineForm, is_continuation, line_form, split_fixed, split_free};
+use super::field::{
+    LineForm, free_fields_per_line, is_continuation, line_form, split_fixed, split_free,
+};
 use crate::error::{ErrorKind, FacetSetFemError, Result};
 
 /// `BEGIN BULK` を探しながら退避しておく行数の上限。
@@ -119,7 +121,7 @@ struct LineSource<R> {
     replay: Vec<(usize, String)>,
     replay_idx: usize,
     pushback: Option<(usize, String)>,
-    buf: String,
+    buf: Vec<u8>,
 }
 
 impl<R: std::io::BufRead> LineSource<R> {
@@ -133,7 +135,7 @@ impl<R: std::io::BufRead> LineSource<R> {
             replay: Vec::new(),
             replay_idx: 0,
             pushback: None,
-            buf: String::new(),
+            buf: Vec::new(),
         }
     }
 
@@ -142,7 +144,9 @@ impl<R: std::io::BufRead> LineSource<R> {
             return Ok(None);
         }
         self.buf.clear();
-        let n = self.inner.read_line(&mut self.buf).map_err(|e| {
+        // 文字コードは問わない（コメントは Shift-JIS のこともある）。UTF-8 として読めない
+        // バイトは U+FFFD に置き換わり、データの行にあれば `check_ascii` が行番号つきで止める
+        let n = self.inner.read_until(b'\n', &mut self.buf).map_err(|e| {
             FacetSetFemError::new(
                 ErrorKind::Io,
                 crate::tr!(
@@ -151,10 +155,6 @@ impl<R: std::io::BufRead> LineSource<R> {
                 ),
             )
             .with_line(self.lineno + 1)
-            .with_hint(crate::tr!(
-                "Check that the file is ASCII / UTF-8 text",
-                "ファイルが ASCII / UTF-8 のテキストであることを確認してください"
-            ))
             .with_source(e)
         })?;
         if n == 0 {
@@ -162,8 +162,9 @@ impl<R: std::io::BufRead> LineSource<R> {
             return Ok(None);
         }
         self.lineno += 1;
-        let s = self.buf.trim_end_matches(['\n', '\r']).to_string();
-        Ok(Some((self.lineno, s)))
+        let text = String::from_utf8_lossy(&self.buf);
+        let line = text.trim_end_matches(['\n', '\r']).to_string();
+        Ok(Some((self.lineno, line)))
     }
 
     /// バルクデータの次の行を返す。
@@ -306,7 +307,7 @@ impl<R: std::io::BufRead> BulkReader<R> {
         }
 
         card.reset(lineno);
-        push_line(card, body, form, false);
+        let mut missing = push_line(card, body, form, false);
 
         // --- 継続行を取り込む ---
         loop {
@@ -324,7 +325,12 @@ impl<R: std::io::BufRead> BulkReader<R> {
             check_ascii(body, n)?;
             let f = line_form(body);
             if is_continuation(body, f) {
-                push_line(card, body, f, true);
+                // 前の行で書かれなかった欄は空欄。詰めると、続きの行の値が
+                // 手前の欄に入ってしまう
+                for _ in 0..missing {
+                    card.push_field("");
+                }
+                missing = push_line(card, body, f, true);
             } else {
                 self.src.push_back((n, raw));
                 break;
@@ -336,11 +342,12 @@ impl<R: std::io::BufRead> BulkReader<R> {
     }
 }
 
-/// 1 行分のフィールドをカードに積む。
+/// 1 行分のフィールドをカードに積み、**書かれなかった残りの欄の数**を返す。
 ///
-/// 固定形式では**位置に意味がある**ため、空フィールドも含めて所定の本数を必ず積む。
-/// 自由形式は行ごとに本数が変わるので、`split_free` が返した分だけ積む。
-fn push_line(card: &mut Card, line: &str, form: LineForm, continuation: bool) {
+/// フィールドは**位置に意味がある**。固定形式では空フィールドも含めて所定の本数を必ず積む
+/// （残りは 0）。自由形式は行末の空欄を省いて書けるので `split_free` が返した分だけ積み、
+/// 継続行が続いたときに、足りない分を呼び出し側が空欄で埋める。
+fn push_line(card: &mut Card, line: &str, form: LineForm, continuation: bool) -> usize {
     match form {
         LineForm::Free => {
             let fields = split_free(line);
@@ -351,6 +358,8 @@ fn push_line(card: &mut Card, line: &str, form: LineForm, continuation: bool) {
             for f in fields.iter().skip(1) {
                 card.push_field(f);
             }
+            free_fields_per_line(fields.first().copied().unwrap_or(""))
+                .saturating_sub(fields.len().saturating_sub(1))
         }
         _ => {
             let (name, data) = split_fixed(line, form);
@@ -360,6 +369,7 @@ fn push_line(card: &mut Card, line: &str, form: LineForm, continuation: bool) {
             for f in data {
                 card.push_field(f);
             }
+            0
         }
     }
 }
@@ -409,6 +419,30 @@ mod tests {
         let c = cards(text);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0][0], "GRID");
+    }
+
+    #[test]
+    fn blank_fields_at_the_end_of_a_free_line_keep_their_place() {
+        // B の z を省いて継続行に移る（座標系 1 つの A・B・C）
+        let c = cards("CORD2R,1,0,0.,0.,0.,0.,1.,\n,1.,0.,2.\n");
+        assert_eq!(
+            c[0],
+            [
+                "CORD2R", "1", "0", "0.", "0.", "0.", "0.", "1.", "", "1.", "0.", "2."
+            ]
+        );
+        // 継続行が無ければ、行末の空欄は落ちたまま
+        assert_eq!(
+            cards("GRID,1,,0.,0.,,,\n")[0],
+            ["GRID", "1", "", "0.", "0."]
+        );
+        // 大フィールド（`*`）は 1 行 4 欄
+        assert_eq!(
+            cards("GRID*,1,,1.0,*A\n*A,3.0\n")[0],
+            ["GRID", "1", "", "1.0", "", "3.0"]
+        );
+        // 8 欄を超えて書いた行は、そのまま続きとして読む
+        assert_eq!(cards("CTETRA,1,2,3,4,5,6,7,8,9\n,10\n")[0].len(), 11);
     }
 
     #[test]
@@ -511,6 +545,23 @@ mod tests {
         let mut r = BulkReader::new("GRID,1,,０.0,0.0,0.0\n".as_bytes());
         let mut card = Card::new();
         assert!(r.next_card(&mut card).is_err());
+    }
+
+    #[test]
+    fn comments_may_be_in_any_encoding() {
+        // 「皮膚」を Shift-JIS で書いたコメント。UTF-8 として読めないだけで止まっていた
+        let mut text = b"$ \x94\xe7\x95\x86\r\nGRID,1,,0.0,0.0,0.0 $ \x94\xe7\r\n".to_vec();
+        let mut card = Card::new();
+        let mut r = BulkReader::new(text.as_slice());
+        assert!(r.next_card(&mut card).unwrap());
+        assert_eq!(card.field(5), "0.0");
+        assert!(!r.next_card(&mut card).unwrap());
+
+        // データの行にあれば、行番号つきで止まる（継続行かどうかを見る先読みで分かる）
+        text.extend_from_slice(b"GRID,2,,\x94\xe7,0.0,0.0\n");
+        let mut r = BulkReader::new(text.as_slice());
+        let e = r.next_card(&mut card).unwrap_err();
+        assert_eq!(e.location().line, Some(3), "{e}");
     }
 
     #[test]

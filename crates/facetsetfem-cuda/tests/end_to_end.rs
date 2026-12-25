@@ -9,6 +9,7 @@
 // facetsetfem-core の結合テストと同じメッシュ生成を使う（別クレートなので path で読み込む）
 #[path = "../../facetsetfem-core/tests/common/mod.rs"]
 mod common;
+mod gpu;
 
 use common::{BOTTOM_PID, Layer, TOP_PID};
 use facetsetfem_core::case::{
@@ -16,7 +17,6 @@ use facetsetfem_core::case::{
 };
 use facetsetfem_core::solver::{BackendSolver, CpuParallel, CpuSerial};
 use facetsetfem_core::{Analysis, Mesh, solve_with};
-use facetsetfem_cuda::CudaBackend;
 use std::time::Instant;
 
 const CURRENT: f64 = 2.0e-3;
@@ -28,25 +28,6 @@ const LAYERS: [(u32, f64, f64, usize); 3] = [
     (2, 0.004, 0.04, 3),
     (3, 0.014, 0.35, 6),
 ];
-
-fn gpu() -> Option<CudaBackend> {
-    match CudaBackend::new(0) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            eprintln!("GPU が使えないので飛ばします: {e}");
-            None
-        }
-    }
-}
-
-macro_rules! gpu_or_skip {
-    () => {
-        match gpu() {
-            Some(b) => b,
-            None => return,
-        }
-    };
-}
 
 /// nx × ny × Σ分割 の格子を Kuhn 分割した 3 層スラブ（z の分割数は `refine` 倍）。
 fn slab(nx: usize, ny: usize, refine: usize) -> Mesh {
@@ -299,8 +280,8 @@ fn gpu_result_matches_the_analytic_solution() {
 
 #[test]
 fn gpu_and_cpu_agree_bitwise_on_second_order_elements() {
-    // 2 次四面体（SPEC §8 M12）。求解の入口は後処理が揃うまで止めてあるので、組み立てと
-    // CG を直接つなぐ。一様電流密度（射影 CG）と CEM（重ね合わせ）、Jacobi と AMG
+    // 2 次四面体（SPEC §8 M12）の行列と求解だけを直接つないで比べる（解析全体は別のテスト）。
+    // 一様電流密度（射影 CG）と CEM（重ね合わせ）、Jacobi と AMG
     use facetsetfem_core::assemble;
     use facetsetfem_core::case::FaceLookup;
     use facetsetfem_core::contact::solve_superposition;

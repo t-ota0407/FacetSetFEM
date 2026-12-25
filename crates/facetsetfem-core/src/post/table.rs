@@ -8,10 +8,14 @@
 //! 最短の表記**で書く（突き合わせで 10⁻¹⁰ より小さい差を見たいので、桁を丸めない）。
 
 use crate::error::{FacetSetFemError, Result};
+use crate::io::output::write_file;
 use crate::mesh::Mesh;
 use crate::post::FieldResult;
 use std::io::Write;
 use std::path::Path;
+
+/// 書き出すものの名前（エラーに出す）。
+const WHAT: (&str, &str) = ("CSV file", "CSV ファイル");
 
 /// 節点の表: `node_id,x_m,y_m,z_m,phi_V`。
 pub fn write_node_table(path: impl AsRef<Path>, mesh: &Mesh, potential: &[f64]) -> Result<()> {
@@ -24,7 +28,7 @@ pub fn write_node_table(path: impl AsRef<Path>, mesh: &Mesh, potential: &[f64]) 
             mesh.nodes.len()
         )));
     }
-    write_csv(path, |w| {
+    write_file(path, WHAT, |w| {
         writeln!(w, "node_id,x_m,y_m,z_m,phi_V")?;
         for (i, &phi) in potential.iter().enumerate() {
             let p = mesh.nodes.coord(i as u32);
@@ -62,7 +66,7 @@ pub fn write_element_table(
             mesh.n_solid_elements()
         )));
     }
-    write_csv(path, |w| {
+    write_file(path, WHAT, |w| {
         writeln!(
             w,
             "element_id,pid,x_m,y_m,z_m,Ex_V_per_m,Ey_V_per_m,Ez_V_per_m,\
@@ -108,32 +112,4 @@ pub fn write_element_table(
 /// 1 次要素から上げたものと同じ点になり、1 次と 2 次の表を同じ点で突き合わせられる。
 fn centroid(mesh: &Mesh, e: &crate::mesh::ElementRef<'_>) -> [f64; 3] {
     mesh.element_centroid(&e.conn[..e.kind.corner_count()])
-}
-
-fn write_csv(
-    path: &Path,
-    body: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
-) -> Result<()> {
-    let file = std::fs::File::create(path).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!("Cannot create the CSV file", "CSV ファイルを作成できません"),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check that the output directory exists and that you have write permission",
-            "出力先のディレクトリが存在し、書き込み権限があるかを確認してください"
-        ))
-    })?;
-    let mut w = std::io::BufWriter::new(file);
-    body(&mut w).and_then(|()| w.flush()).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Failed to write the CSV file",
-                "CSV ファイルの書き込みに失敗しました"
-            ),
-            e,
-        )
-    })
 }

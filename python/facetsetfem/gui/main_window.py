@@ -556,6 +556,7 @@ class MainWindow(QMainWindow):
         self.convergence.clear()
         self.checks_view.clear()
         self.log(tr("Loaded: {path}", path=path))
+        self._drop_outdated_solve()
         self.log(self.session.mesh_summary(), status=False)
         self._leave_edited_item()
         self.refresh_all()
@@ -581,6 +582,7 @@ class MainWindow(QMainWindow):
         self.convergence.clear()
         self.checks_view.clear()
         self.log(tr("Opened the case: {path}", path=path))
+        self._drop_outdated_solve()
         self.log(self.session.mesh_summary(), status=False)
         self._leave_edited_item()
         self.refresh_all()
@@ -1033,6 +1035,7 @@ class MainWindow(QMainWindow):
             )
             self.convergence.clear()
             self.checks_view.clear()
+            self._drop_outdated_solve()
             self.refresh_all()
             self.page_solver.reload()
         self._refresh_history_actions()
@@ -1053,6 +1056,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001
                 self.show_error(exc)
         if changed:
+            self._drop_outdated_solve()
             self.convergence.clear()
             self.checks_view.clear()
             self.page_mesh.reload()
@@ -1199,6 +1203,8 @@ class MainWindow(QMainWindow):
         )
 
     def start_solve(self) -> None:
+        if self._solve_is_outdated():
+            self._stop_solver()  # 前のモデルの計算。止まるのを待ってから解く
         if self.solver is not None and self.solver.isRunning():
             return
         try:
@@ -1220,7 +1226,7 @@ class MainWindow(QMainWindow):
         self.log(tr("Started solving"))
         self.action_cancel.setEnabled(True)
 
-        self.solver = SolverThread(case, study, self)
+        self.solver = SolverThread(case, study, self, mesh=self.session.mesh)
         self.solver.progressed.connect(self._on_progress)
         self.solver.succeeded.connect(self._on_solved)
         self.solver.failed.connect(self._on_solve_failed)
@@ -1233,13 +1239,31 @@ class MainWindow(QMainWindow):
             self.solver.cancel()
             self.log(tr("Requested cancellation"))
 
+    def _solve_is_outdated(self) -> bool:
+        """求解を始めた後に、メッシュが入れ替わったか（別のモデルを開いた・次数を変えた）。"""
+        return self.solver is not None and self.solver.mesh is not self.session.mesh
+
+    def _drop_outdated_solve(self) -> None:
+        """メッシュを入れ替えた直後に呼ぶ。前のメッシュの計算が走っていたら止める。
+
+        以前は計算を続け、終わったときに**前のモデルの結果を新しいモデルに貼っていた**
+        （節点の数も合わない）。結果は受け取らない（`_on_solved`）。
+        """
+        if self._solve_is_outdated() and self.solver.isRunning():
+            self.solver.cancel()
+            self.log(tr("The model changed while solving, so that solve was cancelled"))
+
     def _on_progress(self, iteration: int, residual: float) -> None:
+        if self._solve_is_outdated():
+            return
         self.statusBar().showMessage(
             tr("Iteration {n}   relative residual {r:.3e}", n=iteration, r=residual)
         )
         self.convergence.append(residual)
 
     def _on_solved(self, solution) -> None:
+        if self._solve_is_outdated():
+            return
         # solve 自体はワーカースレッドだが、結果の取り込み（領域統計・表示用データの
         # 作り直し）はメインスレッドで、規模によっては数秒かかる
         with self.busy(tr("Loading the results")) as scope:
@@ -1280,6 +1304,8 @@ class MainWindow(QMainWindow):
         self.refresh_view()
 
     def _on_solve_failed(self, message: str) -> None:
+        if self._solve_is_outdated():
+            return
         self.log(tr("Solve failed:") + "\n" + message)
         QMessageBox.warning(self, tr("Solve"), message)
 
@@ -1288,6 +1314,8 @@ class MainWindow(QMainWindow):
 
         以前は失敗と同じ扱いで、「求解失敗」とログに残り、警告のダイアログも出ていた。
         """
+        if self._solve_is_outdated():
+            return  # 止めた理由は `_drop_outdated_solve` が知らせてある
         kept = (
             tr("the previous result is kept")
             if self.session.solution is not None

@@ -5,27 +5,18 @@
 
 #[path = "../../facetsetfem-core/tests/common/mod.rs"]
 mod common;
+mod gpu;
 
 use common::{BOTTOM_PID, TOP_PID};
 use facetsetfem_core::case::{Backend, Case, Electrode};
 use facetsetfem_core::solve_with;
 use facetsetfem_core::solver::BackendSolver;
-use facetsetfem_cuda::{CudaBackend, Device};
-
-fn gpu() -> Option<CudaBackend> {
-    match CudaBackend::new(0) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            eprintln!("GPU が使えないので飛ばします: {e}");
-            None
-        }
-    }
-}
+use facetsetfem_cuda::Device;
 
 #[test]
 fn the_device_is_initialised_once_per_process() {
-    let Some(a) = gpu() else { return };
-    let Some(b) = gpu() else { return };
+    let a = gpu_or_skip!();
+    let b = gpu_or_skip!();
     // コンテキストとコンパイル済みのカーネルを共有している（2 回目は初期化しない）
     assert!(std::ptr::eq(a.device(), b.device()));
     assert!(std::ptr::eq(a.device(), &*Device::shared(0).unwrap()));
@@ -33,7 +24,7 @@ fn the_device_is_initialised_once_per_process() {
 
 #[test]
 fn vram_is_given_back_after_each_solve() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu_or_skip!();
     let device = Device::shared(0).unwrap();
 
     // 22 万節点。CSR と作業ベクトルで 50 MB ほど使う

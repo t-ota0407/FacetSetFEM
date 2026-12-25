@@ -22,10 +22,13 @@
 
 use crate::case::Case;
 use crate::error::{FacetSetFemError, Result};
+use crate::io::output::write_file;
 use crate::mesh::{ElemId, Mesh, PropId};
 use crate::post::FieldResult;
 use crate::solver::reduce;
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
 
 /// 1 つの量（|J| や |E|）の分布。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -109,16 +112,15 @@ pub fn region_stats(mesh: &Mesh, case: &Case, fields: &FieldResult) -> Result<Ve
         .collect())
 }
 
+/// 全領域の行の名前。**表示言語に依らない**——結果のファイルに出しても、後から読む
+/// スクリプトが言語で迷わないようにする（SPEC §6.6）。
+pub const ALL_REGIONS_NAME: &str = "(all regions)";
+
 /// 全領域をひとまとめにした統計。
 ///
 /// **パーセンタイルは全要素の値から求め直す。** 領域ごとの統計の要約からは
 /// 全体の中央値・p95・p99 は決まらない（以前は先頭の領域の値を写していた）。
-/// `pid` は 0、`sigma` は NaN（領域をまたぐので 1 つに決まらない）。
-/// 名前は [`ALL_REGIONS_NAME`]。**表示言語に依らない**——領域統計の CSV と実行サマリの
-/// JSON に出るので、後から読むスクリプトが言語で迷わないようにする（GUI が表示で訳す）。
-/// 全領域の行の名前（言語に依らない。SPEC §6.6）。
-pub const ALL_REGIONS_NAME: &str = "(all regions)";
-
+/// `pid` は 0、`sigma` は NaN（領域をまたぐので 1 つに決まらない）、名前は [`ALL_REGIONS_NAME`]。
 pub fn total_stats(mesh: &Mesh, fields: &FieldResult) -> Result<RegionStats> {
     check_lengths(mesh, fields)?;
     if fields.n_elements == 0 {
@@ -242,110 +244,51 @@ pub fn weighted_quantiles(values: &[f64], volumes: &[f64], quantiles: &[f64]) ->
 /// 領域統計を CSV に書き出す（SPEC §5.5）。
 ///
 /// 列名は ASCII で単位付き。pandas などにそのまま読ませられるようにしてある。
-pub fn write_region_stats_csv(
-    path: impl AsRef<std::path::Path>,
-    stats: &[RegionStats],
-) -> Result<()> {
-    use std::io::Write;
-    let path = path.as_ref();
-    let file = std::fs::File::create(path).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Cannot create the region statistics CSV",
-                "領域統計 CSV を作成できません"
-            ),
-            e,
-        )
-        .with_hint(crate::tr!(
-            "Check that the output directory exists and that you have write permission",
-            "出力先のディレクトリが存在し、書き込み権限があるかを確認してください"
-        ))
-    })?;
-    let mut w = std::io::BufWriter::new(file);
-    let io_err = |e: std::io::Error| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Failed to write the region statistics CSV",
-                "領域統計 CSV の書き込みに失敗しました"
-            ),
-            e,
-        )
-    };
-
-    writeln!(
-        w,
-        "pid,name,sigma_S_per_m,n_elements,volume_m3,power_W,\
-         J_max_A_per_m2,J_mean_A_per_m2,J_median_A_per_m2,J_p95_A_per_m2,J_p99_A_per_m2,\
-         E_max_V_per_m,E_mean_V_per_m,E_median_V_per_m,E_p95_V_per_m,E_p99_V_per_m,\
-         hotspot_element_id,hotspot_x_m,hotspot_y_m,hotspot_z_m"
-    )
-    .map_err(io_err)?;
-
-    for s in stats {
+pub fn write_region_stats_csv(path: impl AsRef<Path>, stats: &[RegionStats]) -> Result<()> {
+    let what = ("region statistics CSV", "領域統計 CSV ");
+    write_file(path.as_ref(), what, |w| {
         writeln!(
             w,
-            "{},{},{:.9e},{},{:.9e},{:.9e},\
-             {:.9e},{:.9e},{:.9e},{:.9e},{:.9e},\
-             {:.9e},{:.9e},{:.9e},{:.9e},{:.9e},\
-             {},{:.9e},{:.9e},{:.9e}",
-            s.pid,
-            escape_csv(&s.name),
-            s.sigma,
-            s.n_elements,
-            s.volume,
-            s.power,
-            s.current_density.max,
-            s.current_density.mean,
-            s.current_density.median,
-            s.current_density.p95,
-            s.current_density.p99,
-            s.electric_field.max,
-            s.electric_field.mean,
-            s.electric_field.median,
-            s.electric_field.p95,
-            s.electric_field.p99,
-            s.hotspot.element_id,
-            s.hotspot.centroid[0],
-            s.hotspot.centroid[1],
-            s.hotspot.centroid[2],
-        )
-        .map_err(io_err)?;
-    }
-    w.flush().map_err(io_err)
+            "pid,name,sigma_S_per_m,n_elements,volume_m3,power_W,\
+             J_max_A_per_m2,J_mean_A_per_m2,J_median_A_per_m2,J_p95_A_per_m2,J_p99_A_per_m2,\
+             E_max_V_per_m,E_mean_V_per_m,E_median_V_per_m,E_p95_V_per_m,E_p99_V_per_m,\
+             hotspot_element_id,hotspot_x_m,hotspot_y_m,hotspot_z_m"
+        )?;
+        for s in stats {
+            write!(
+                w,
+                "{},{},{:.9e},{},{:.9e},{:.9e}",
+                s.pid,
+                escape_csv(&s.name),
+                s.sigma,
+                s.n_elements,
+                s.volume,
+                s.power
+            )?;
+            for d in [&s.current_density, &s.electric_field] {
+                write!(
+                    w,
+                    ",{:.9e},{:.9e},{:.9e},{:.9e},{:.9e}",
+                    d.max, d.mean, d.median, d.p95, d.p99
+                )?;
+            }
+            let [x, y, z] = s.hotspot.centroid;
+            writeln!(w, ",{},{x:.9e},{y:.9e},{z:.9e}", s.hotspot.element_id)?;
+        }
+        Ok(())
+    })
 }
 
 /// 収束履歴を CSV に書き出す（SPEC §5.5）。
-pub fn write_convergence_csv(path: impl AsRef<std::path::Path>, history: &[f64]) -> Result<()> {
-    use std::io::Write;
-    let path = path.as_ref();
-    let file = std::fs::File::create(path).map_err(|e| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Cannot create the convergence history CSV",
-                "収束履歴 CSV を作成できません"
-            ),
-            e,
-        )
-    })?;
-    let mut w = std::io::BufWriter::new(file);
-    let io_err = |e: std::io::Error| {
-        FacetSetFemError::io(
-            path,
-            crate::tr!(
-                "Failed to write the convergence history CSV",
-                "収束履歴 CSV の書き込みに失敗しました"
-            ),
-            e,
-        )
-    };
-    writeln!(w, "iteration,relative_residual").map_err(io_err)?;
-    for (i, r) in history.iter().enumerate() {
-        writeln!(w, "{i},{r:.9e}").map_err(io_err)?;
-    }
-    w.flush().map_err(io_err)
+pub fn write_convergence_csv(path: impl AsRef<Path>, history: &[f64]) -> Result<()> {
+    let what = ("convergence history CSV", "収束履歴 CSV ");
+    write_file(path.as_ref(), what, |w| {
+        writeln!(w, "iteration,relative_residual")?;
+        for (i, r) in history.iter().enumerate() {
+            writeln!(w, "{i},{r:.9e}")?;
+        }
+        Ok(())
+    })
 }
 
 /// CSV のフィールドとして安全な形にする。

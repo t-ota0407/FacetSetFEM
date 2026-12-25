@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .. import SolverCancelled
 from ..i18n import N_, tr
 from ..study import Study
 from ..sweep import SweepTable, sweep
@@ -162,9 +164,16 @@ class SweepThread(QThread):
 
     def __init__(self, study: Study, parameters: dict, mesh, parent=None) -> None:
         super().__init__(parent)
-        self._study = study
+        # **始めたときの条件の写しで解く。** 元の Study を渡すと、解いている間の編集が
+        # 残りのケースに混ざり、1 つの表の中で条件がそろわなくなる
+        self._study = copy.deepcopy(study)
         self._parameters = parameters
         self._mesh = mesh
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        """次の反復で計算を打ち切る。"""
+        self._cancelled = True
 
     def run(self) -> None:  # noqa: D102 - QThread の規約
         try:
@@ -174,7 +183,10 @@ class SweepThread(QThread):
                 mesh=self._mesh,
                 keep_going=True,
                 progress=lambda i, n, _values: self.progressed.emit(i, n),
+                cancelled=lambda: self._cancelled,
             )
+        except SolverCancelled:
+            pass  # ダイアログを閉じた。知らせる相手はもういない
         except Exception as exc:  # noqa: BLE001 - GUI に出すため全部拾う
             self.failed.emit(str(exc))
         else:
@@ -287,6 +299,18 @@ class SweepDialog(QDialog):
         self._thread.failed.connect(self._on_failed)
         self._thread.finished.connect(lambda: self.run_button.setEnabled(True))
         self._thread.start()
+
+    def done(self, result: int) -> None:
+        """ダイアログを閉じる（「閉じる」・Esc・×）。計算が残っていれば止めてから閉じる。
+
+        以前は見えないところで計算が続き、そのままウィンドウを閉じるとスレッドが
+        走ったまま破棄されて、プロセスが異常終了していた。
+        """
+        if self._thread is not None and self._thread.isRunning():
+            self._thread.cancel()
+            self.window.run_busy(tr("Stopping the calculation"), self._thread.wait)
+            self.window.log(tr("The parameter study was cancelled"))
+        super().done(result)
 
     def _on_progress(self, index: int, total: int) -> None:
         self.progress.setRange(0, total)

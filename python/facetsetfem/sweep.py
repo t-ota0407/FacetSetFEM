@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from ._core import FacetSetFemError, Mesh
+from ._core import FacetSetFemError, Mesh, SolverCancelled
 from .i18n import error_text, tr
 from .study import COMPLETE, Study
 
@@ -114,6 +114,7 @@ def sweep(
     mesh: Mesh | None = None,
     progress: Callable[[int, int, dict[str, Any]], None] | None = None,
     keep_going: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> SweepTable:
     """`study` を土台に、`parameters` を振って一括で解く。
 
@@ -123,6 +124,7 @@ def sweep(
     `progress(index, total, values)` を渡すと 1 ケース終わるごとに呼ばれる。
     `keep_going=True` にすると、解けないケースがあっても止まらず
     [`SweepTable.failures`] に理由を残して続ける。
+    `cancelled()` が真を返すと、解いている途中でも打ち切って `SolverCancelled` を投げる。
     """
     if not parameters:
         raise _error(
@@ -162,13 +164,19 @@ def sweep(
     table = SweepTable(parameters=names)
     total = len(combinations)
     for index, combination in enumerate(combinations):
+        if cancelled is not None and cancelled():
+            raise SolverCancelled(tr("The parameter study was cancelled"))
         assignment = dict(zip(names, combination))
         candidate = copy.deepcopy(study)
         for name, value in assignment.items():
             _apply(candidate, name, value)
         try:
             case = candidate.build_case(shared_mesh)
-            solution = case.solve()
+            solution = case.solve(
+                progress=None if cancelled is None else lambda _n, _r: not cancelled()
+            )
+        except SolverCancelled:
+            raise  # 利用者が止めた。解けなかったケースとして数えない
         except FacetSetFemError as exc:
             if not keep_going:
                 raise _error(
