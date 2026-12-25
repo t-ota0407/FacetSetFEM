@@ -143,20 +143,26 @@ impl CsrMatrix {
             .collect()
     }
 
-    /// `y = A x`。
+    /// 行 `i` と `x` の内積。CPU の逐次・並列の SpMV はどちらもこれを使う。
     ///
     /// 行内は列番号の昇順に逐次加算する。この順序が全バックエンド共通の約束
     /// （モジュール冒頭の不変条件を参照）。
+    #[inline]
+    pub fn row_dot(&self, i: usize, x: &[f64]) -> f64 {
+        let (cols, vals) = self.row(i);
+        let mut acc = 0.0;
+        for (&c, &v) in cols.iter().zip(vals) {
+            acc += v * x[c as usize];
+        }
+        acc
+    }
+
+    /// `y = A x`。
     pub fn spmv(&self, x: &[f64], y: &mut [f64]) {
         debug_assert_eq!(x.len(), self.n_cols);
         debug_assert_eq!(y.len(), self.n);
         for (i, yi) in y.iter_mut().enumerate() {
-            let (s, e) = (self.row_ptr[i], self.row_ptr[i + 1]);
-            let mut acc = 0.0;
-            for k in s..e {
-                acc += self.values[k] * x[self.col_idx[k] as usize];
-            }
-            *yi = acc;
+            *yi = self.row_dot(i, x);
         }
     }
 

@@ -22,7 +22,7 @@ use crate::element::shape::{self, MAX_ELEMENT_NODES, ShapeFunctions};
 use crate::element::{ElementKind, Hex8, Penta6, tet4, tet10};
 use crate::error::{FacetSetFemError, Result};
 use crate::geom::{dot, norm};
-use crate::material::Conductivity;
+use crate::material::{Conductivity, conductivity_of};
 use crate::mesh::{Mesh, PropId};
 use crate::solver::reduce;
 use std::collections::BTreeMap;
@@ -83,11 +83,6 @@ impl FieldResult {
             .map(|(p, v)| p * v)
             .collect();
         reduce::sum(&terms)
-    }
-
-    /// 解析対象の総体積 [m³]。
-    pub fn total_volume(&self) -> f64 {
-        reduce::sum(&self.volume)
     }
 
     /// 要素 `e` の中での |J| の最大。2 次要素は頂点での最大、1 次要素は要素値そのもの。
@@ -193,16 +188,7 @@ fn element_field(
     phi: &[f64],
     e: &crate::mesh::ElementRef<'_>,
 ) -> Result<ElementField> {
-    let Some(sigma) = conductivity.get(&e.pid) else {
-        return Err(FacetSetFemError::new(
-            crate::error::ErrorKind::Case,
-            crate::tr!(
-                "No conductivity is set for PID={}",
-                "PID={} に導電率が設定されていません",
-                e.pid
-            ),
-        ));
-    };
+    let sigma = conductivity_of(conductivity, e)?;
     let n = e.conn.len();
     let mut points = [[0.0f64; 3]; MAX_ELEMENT_NODES];
     mesh.gather_coords(e.conn, &mut points[..n]);

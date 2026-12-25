@@ -18,7 +18,7 @@
 
 use crate::case::{Case, ElectrodeFace, ElectrodeModel, ElectrodeRole, FaceLookup, resolve_faces};
 use crate::element::shell::{MAX_FACE_NODES, face_integral, face_mass};
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 use crate::mesh::{Mesh, NodeIndex};
 use std::collections::BTreeMap;
 
@@ -171,18 +171,17 @@ pub fn assemble_load(
         }
 
         if area <= MIN_ELECTRODE_AREA_M2 {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "The total area of electrode {} is zero: {area} m²",
                     "電極 {} の総面積がゼロです: {area} m²",
                     electrode.name
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Review which faces are assigned to the electrode",
-                "電極面の指定を見直してください"
-            )));
+                crate::tr!(
+                    "Review which faces are assigned to the electrode",
+                    "電極面の指定を見直してください"
+                ),
+            ));
         }
 
         // 2. 一様電流密度で配る（SPEC §2.4）。完全電極モデルは荷重を持たない（SPEC §2.5）

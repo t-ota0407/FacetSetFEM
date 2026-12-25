@@ -1,5 +1,6 @@
 //! 行ごとに独立な CSR 構築（SPEC §4.5）。
 //!
+//! 非ゼロ構造の構築（[`super::sparsity`]）と AMG の階層構築（[`crate::solver::amg`]）で使う。
 //! AMG の階層構築は、凝集を除けば**行ごとに完全に独立**な処理の集まり
 //! （強連結グラフ・フィルタ・平滑化行列・疎行列積）。行の担当をスレッドに
 //! 配っても加算順序は 1 つも変わらないので、**逐次と並列がビット単位で一致する**
@@ -48,26 +49,6 @@ pub fn for_each_row_init<T: Send, S>(
                 body(state, base + k, slot);
             }
         });
-}
-
-/// 可変スライスを `row_ptr` の区切りで行ごとに分ける。
-///
-/// `par_chunks_mut` は等分割しかできないので、長さの違う行に配るための下ごしらえ。
-/// 分けるところは逐次だが O(行数) で、中身の計算に比べれば無視できる。
-pub fn split_rows<'a, T>(data: &'a mut [T], row_ptr: &[usize]) -> Vec<&'a mut [T]> {
-    let mut out = Vec::with_capacity(row_ptr.len().saturating_sub(1));
-    let mut rest = data;
-    for w in row_ptr.windows(2) {
-        let (head, tail) = rest.split_at_mut(w[1] - w[0]);
-        out.push(head);
-        rest = tail;
-    }
-    out
-}
-
-/// [`split_rows`] の共有参照版。
-pub fn split_rows_ref<'a, T>(data: &'a [T], row_ptr: &[usize]) -> Vec<&'a [T]> {
-    row_ptr.windows(2).map(|w| &data[w[0]..w[1]]).collect()
 }
 
 /// 行の塊。`rows` の行 `i` の列番号・値は、`cols` / `vals` の中の
@@ -245,18 +226,6 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_variable_length_rows() {
-        let mut data = [0u32; 6];
-        let row_ptr = vec![0, 1, 1, 4, 6];
-        let rows = split_rows(&mut data, &row_ptr);
-        assert_eq!(rows.len(), 4);
-        assert_eq!(
-            rows.iter().map(|r| r.len()).collect::<Vec<_>>(),
-            [1, 0, 3, 2]
-        );
-    }
 
     #[test]
     fn parallel_and_serial_build_the_same_matrix() {

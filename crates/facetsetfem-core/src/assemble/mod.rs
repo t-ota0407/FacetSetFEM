@@ -1,14 +1,16 @@
 //! 線形システムの組み立て（SPEC §4.1 / §4.2）。
 //!
-//! - [`adjacency`] — 節点 → 要素の表と、それを使った並列アセンブリ
+//! - [`adjacency`] — 節点 → 要素の表
 //! - [`csr`] — CSR スパース行列と、そのグラフの連結性検査
+//! - [`rowwise`] — 行ごとに独立な CSR の構築（AMG の階層構築でも使う）
 //! - [`sparsity`] — 非ゼロ構造の構築
-//! - [`stiffness`] — 剛性行列 K のアセンブリ
+//! - [`stiffness`] — 剛性行列 K のアセンブリ（逐次と、行ごとの並列）
 //! - [`load`] — 電極荷重ベクトル f の構築
 
 pub mod adjacency;
 pub mod csr;
 pub mod load;
+pub mod rowwise;
 pub mod sparsity;
 pub mod stiffness;
 
@@ -17,11 +19,11 @@ use crate::error::Result;
 use crate::mesh::Mesh;
 use crate::solver::cg::Gauge;
 
-pub use adjacency::{NodeElements, assemble_stiffness_parallel, build_node_elements};
+pub use adjacency::{NodeElements, build_node_elements};
 pub use csr::{CsrMatrix, connected_components, require_connected};
 pub use load::{ContactFace, ElectrodeGeometry, assemble_load};
 pub use sparsity::{build_sparsity, build_sparsity_with};
-pub use stiffness::assemble_stiffness;
+pub use stiffness::{assemble_stiffness, assemble_stiffness_parallel};
 
 /// 解くべき線形システム `K φ = f`。
 ///
@@ -45,7 +47,7 @@ pub struct LinearSystem {
 /// ここでは連結性（射影 CG の前提。SPEC §2.2）だけ改めて確認する。
 ///
 /// `parallel` が true なら行ごとの並列アセンブリを使う。
-/// **どちらでも同じ行列**になる（[`adjacency`] の説明を参照）。
+/// **どちらでも同じ行列**になる（[`stiffness`] の説明を参照）。
 pub fn assemble(
     mesh: &Mesh,
     case: &Case,

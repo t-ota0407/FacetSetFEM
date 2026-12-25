@@ -136,21 +136,6 @@ impl Provenance {
         self
     }
 
-    /// ケースファイルのパスと全文を記録する。
-    pub fn with_case_file(mut self, path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        let text = std::fs::read_to_string(path).map_err(|e| {
-            FacetSetFemError::io(
-                path,
-                crate::tr!("Cannot read the case file", "ケースファイルを読めません"),
-                e,
-            )
-        })?;
-        self.case_file = Some(path.display().to_string());
-        self.case_text = Some(text);
-        Ok(self)
-    }
-
     /// ケースの内容を文字列として記録する。
     ///
     /// **解いたときの解析条件そのもの**を渡すこと。ディスク上のケースファイルは、

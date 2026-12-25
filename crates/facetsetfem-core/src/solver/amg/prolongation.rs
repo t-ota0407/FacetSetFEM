@@ -18,9 +18,9 @@
 //! **零空間は全レベルで厳密に保たれる**。テストで各レベルの ‖A_l b_l‖ を見ている。
 
 use crate::assemble::csr::CsrMatrix;
+use crate::assemble::rowwise;
 use crate::error::{FacetSetFemError, Result};
 use crate::solver::amg::aggregate::{Aggregation, Strength};
-use crate::solver::amg::rowwise;
 
 /// `ρ(D⁻¹A)` の Gershgorin 上界。
 ///
@@ -96,7 +96,7 @@ pub fn filtered(a: &CsrMatrix, strength: &Strength, b: &[f64]) -> Result<CsrMatr
         )));
     }
 
-    // 行ごとに独立なので並列に作ってよい（[`super::rowwise`] の説明を参照）。
+    // 行ごとに独立なので並列に作ってよい（[`rowwise`] の説明を参照）。
     // フィルタを当てられるかどうか（対角が正のまま残るか）は、行を作る前に
     // 対角だけ先に計算して判断する
     let keep = |i: usize| -> Option<f64> { lumped_diagonal(a, i, strength.neighbors(i), b) };
@@ -174,14 +174,9 @@ fn lumped_diagonal(a: &CsrMatrix, i: usize, strong: &[u32], b: &[f64]) -> Option
 ///
 /// これを試行補間に掛ける（`P = S P₀`）ことで、`P` の列が滑らかになり
 /// 補間誤差が下がる。平滑化凝集の名前の由来。
-pub fn jacobi_smoother_matrix(af: &CsrMatrix, omega: f64) -> CsrMatrix {
-    into_jacobi_smoother(af.clone(), omega)
-}
-
-/// [`jacobi_smoother_matrix`] の、`A_f` をその場で書き換える版（複製しない）。
 ///
-/// 階層の構築では `A_f` をこのあと使わないので、こちらを使う（1000 万節点の最細レベルで
-/// 1 GB を超える複製が省ける）。値の計算は同じなので、結果もビット単位で同じ。
+/// `A_f` はこのあと使わないので、その場で書き換える（1000 万節点の最細レベルで 1 GB を
+/// 超える複製が省ける）。
 pub fn into_jacobi_smoother(mut s: CsrMatrix, omega: f64) -> CsrMatrix {
     let diag = s.diagonal();
     let (row_ptr, col_idx, values) = s.parts_mut();
@@ -304,7 +299,7 @@ mod tests {
         let b = vec![1.0; n];
         let af = filtered(&a, &s, &b).unwrap();
         let omega = 4.0 / (3.0 * spectral_bound(&af).unwrap());
-        let smoother = jacobi_smoother_matrix(&af, omega);
+        let smoother = into_jacobi_smoother(af, omega);
         let (p0, bc) = tentative(&agg, &b).unwrap();
         let p = crate::solver::amg::spmm::spmm(&smoother, &p0);
 

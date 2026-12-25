@@ -18,7 +18,7 @@
 //! （CLAUDE.md 設計原則 1）。
 
 use crate::element::shell::face_normal;
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 use crate::geom::{cross, dot, norm, scale, sub};
 use crate::mesh::topology::Surface;
 use crate::mesh::{Mesh, NodeIndex, PropId};
@@ -192,27 +192,29 @@ impl SurfacePicker {
             return Vec::new();
         };
         let r2 = radius * radius;
-        let mut chosen = vec![false; self.len()];
-        let mut queue = std::collections::VecDeque::new();
-        chosen[seed as usize] = true;
-        queue.push_back(seed);
+        self.flood(seed, pid, |f| {
+            squared_distance(self.centroid(f), point) <= r2
+        })
+    }
 
+    /// 面 `seed` から、稜線でつながっていて `accept` を満たす面を幅優先でたどって集める
+    /// （`seed` は必ず含む。`pid` を与えるとその領域の中だけ）。面の通し番号の昇順で返す。
+    fn flood(&self, seed: u32, pid: Option<PropId>, accept: impl Fn(u32) -> bool) -> Vec<u32> {
+        let mut chosen = vec![false; self.len()];
+        let mut queue = std::collections::VecDeque::from([seed]);
+        chosen[seed as usize] = true;
         while let Some(face) = queue.pop_front() {
             for &next in self.neighbours(face) {
-                if chosen[next as usize] {
-                    continue;
-                }
-                if pid.is_some_and(|p| self.pid(next) != p) {
-                    continue;
-                }
-                if squared_distance(self.centroid(next), point) > r2 {
+                if chosen[next as usize]
+                    || pid.is_some_and(|p| self.pid(next) != p)
+                    || !accept(next)
+                {
                     continue;
                 }
                 chosen[next as usize] = true;
                 queue.push_back(next);
             }
         }
-
         (0..self.len() as u32)
             .filter(|&f| chosen[f as usize])
             .collect()
@@ -291,8 +293,7 @@ impl SurfacePicker {
         // 投影がほとんど残らない＝向きの軸が面の法線とほぼ平行（3° 以内）。
         // このあたりでは向きがわずかな揺れで大きく変わるので、黙って決めない
         if norm(p) < AXIS_PARALLEL_LIMIT * norm(a) {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "The orientation axis {:?} of the rectangular patch is almost parallel to the \
                      normal [{:.3}, {:.3}, {:.3}] of the face it is placed on, so the edge direction \
@@ -304,15 +305,15 @@ impl SurfacePicker {
                     n[1],
                     n[2]
                 ),
-            )
-            .with_hint(crate::tr!(
-                "In the GUI you are looking at the body surface almost edge-on. Rotate the view so \
+                crate::tr!(
+                    "In the GUI you are looking at the body surface almost edge-on. Rotate the view so \
                  that you face the surface where the electrode goes, then click again (in a case \
                  file, give an axis that runs along the body surface)",
-                "GUI では体表面をほぼ真横から見ています。電極を置く面を正面から見るように\
+                    "GUI では体表面をほぼ真横から見ています。電極を置く面を正面から見るように\
                  回してからクリックしてください（ケースファイルでは axis を体表面に沿う向きに\
                  書いてください）"
-            )));
+                ),
+            ));
         }
         let u0 = scale(p, 1.0 / norm(p));
         let w0 = cross(n, u0);
@@ -348,34 +349,10 @@ impl SurfacePicker {
         let Some(seed) = self.nearest(point, pid) else {
             return Ok(Vec::new());
         };
-        let mut chosen = vec![false; self.len()];
-        let mut queue = std::collections::VecDeque::new();
-        chosen[seed as usize] = true;
-        queue.push_back(seed);
-
-        while let Some(face) = queue.pop_front() {
-            for &next in self.neighbours(face) {
-                if chosen[next as usize] {
-                    continue;
-                }
-                if pid.is_some_and(|p| self.pid(next) != p) {
-                    continue;
-                }
-                if dot(self.normal(next), frame.normal) <= 0.0 {
-                    continue;
-                }
-                let (x, y) = frame.local(self.centroid(next));
-                if !rect.contains(x, y) {
-                    continue;
-                }
-                chosen[next as usize] = true;
-                queue.push_back(next);
-            }
-        }
-
-        Ok((0..self.len() as u32)
-            .filter(|&f| chosen[f as usize])
-            .collect())
+        Ok(self.flood(seed, pid, |f| {
+            let (x, y) = frame.local(self.centroid(f));
+            dot(self.normal(f), frame.normal) > 0.0 && rect.contains(x, y)
+        }))
     }
 }
 
@@ -412,9 +389,7 @@ pub struct RectShape {
 impl RectShape {
     /// 寸法と向きが使える値か確かめる。
     pub fn check(&self) -> Result<()> {
-        let bad = |what: String, hint: String| {
-            Err(FacetSetFemError::new(ErrorKind::Case, what).with_hint(hint))
-        };
+        let bad = |what: String, hint: String| Err(FacetSetFemError::case(what, hint));
         if !(self.width.is_finite()
             && self.width > 0.0
             && self.height.is_finite()

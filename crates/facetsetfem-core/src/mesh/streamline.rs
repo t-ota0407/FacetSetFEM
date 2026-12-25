@@ -42,7 +42,7 @@
 //! 面を越えて隣を辿れる。始点の探索は[一様格子](crate::mesh::CellGrid)で候補を絞る。
 
 use crate::element::tet4;
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 use crate::geom::{dot, norm, sub};
 use crate::mesh::Mesh;
 use crate::mesh::spatial::CellGrid;
@@ -192,16 +192,23 @@ impl Navigator {
     /// 空間分割で候補を絞ってから体積座標で判定する。候補は四面体の通し番号の
     /// 昇順に並んでいるので、面の上に載った点でも常に同じ答えになる。
     pub fn locate_tet(&self, mesh: &Mesh, x: [f64; 3]) -> Option<usize> {
-        for &t in self.grid.candidates(x) {
-            let p = self.tets.coords(mesh, t as usize);
+        self.tets_containing(mesh, x).next().map(|(t, ..)| t)
+    }
+
+    /// 点 `x` を含む四面体（通し番号の昇順）と、その頂点の座標・形。
+    ///
+    /// 面の上に載っている場合も含めたいので、体積座標のわずかな負を許す。
+    fn tets_containing<'a>(
+        &'a self,
+        mesh: &'a Mesh,
+        x: [f64; 3],
+    ) -> impl Iterator<Item = (usize, [[f64; 3]; 4], tet4::Tet4Shape)> + 'a {
+        self.grid.candidates(x).iter().filter_map(move |&t| {
+            let t = t as usize;
+            let p = self.tets.coords(mesh, t);
             let shape = tet4::tet4_shape(&p);
-            let lambda = barycentric(&shape, p[0], x);
-            // 面の上に載っている場合も含めたいので、わずかな負を許す
-            if lambda.iter().all(|&l| l >= -1.0e-12) {
-                return Some(t as usize);
-            }
-        }
-        None
+            is_inside(&shape, p[0], x).then_some((t, p, shape))
+        })
     }
 
     /// 点 `x` を含む**元のソリッド要素**の通し番号。
@@ -224,38 +231,32 @@ impl Navigator {
         sign: f64,
     ) -> Option<usize> {
         let mut fallback = None;
-        for &t in self.grid.candidates(x) {
-            let t = t as usize;
-            let p = self.tets.coords(mesh, t);
-            let shape = tet4::tet4_shape(&p);
-            let lambda = barycentric(&shape, p[0], x);
-            if !lambda.iter().all(|&l| l >= -1.0e-12) {
-                continue;
-            }
+        for (t, p, shape) in self.tets_containing(mesh, x) {
             fallback.get_or_insert(t);
 
             // 場の向きにごく僅かだけ進めた点が、まだこの四面体の中にあるか
-            let parent = self.tets.parent(t) as usize;
-            let v = [
-                sign * field[3 * parent],
-                sign * field[3 * parent + 1],
-                sign * field[3 * parent + 2],
-            ];
+            let v = self.velocity(t, field, sign);
             let speed = norm(v);
             if speed <= 0.0 {
                 continue;
             }
             let step = 1.0e-6 * tet_size(&p) / speed;
-            let ahead = [x[0] + step * v[0], x[1] + step * v[1], x[2] + step * v[2]];
-            if barycentric(&shape, p[0], ahead)
-                .iter()
-                .all(|&l| l >= -1.0e-12)
-            {
+            if is_inside(&shape, p[0], advance(x, step, v)) {
                 return Some(t);
             }
         }
         // 場がゼロ、または境界から外へ出ていく向き。含む四面体をそのまま返す
         fallback
+    }
+
+    /// 四面体 `t` の中で進む向きと速さ（親の要素の場に、追跡の向きの符号を掛けたもの）。
+    fn velocity(&self, t: usize, field: &[f64], sign: f64) -> [f64; 3] {
+        let parent = self.tets.parent(t) as usize;
+        [
+            sign * field[3 * parent],
+            sign * field[3 * parent + 1],
+            sign * field[3 * parent + 2],
+        ]
     }
 
     /// 1 本の流線を追跡する。
@@ -279,20 +280,19 @@ impl Navigator {
         }
         // 負だと最後の歩幅が負になり、場と逆向きに進んでしまう（NaN は判定が効かない）
         if options.max_length.is_nan() || options.max_length <= 0.0 {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "The maximum length of a streamline must be positive ({} was given)",
                     "流線の長さの上限は正の数で指定してください（{} が渡されました）",
                     options.max_length
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Leave max_length out to follow the streamline to the surface. \
+                crate::tr!(
+                    "Leave max_length out to follow the streamline to the surface. \
                  To trace against the current, use direction=\"backward\"",
-                "max_length を省けば、表面に着くまで追いかけます。電流と逆向きにたどるなら \
+                    "max_length を省けば、表面に着くまで追いかけます。電流と逆向きにたどるなら \
                  direction=\"backward\" を使ってください"
-            )));
+                ),
+            ));
         }
         let sign = options.direction.sign();
         // 始点が面や稜線にちょうど載っていると、その点を含む四面体が何個もある。
@@ -308,68 +308,31 @@ impl Navigator {
         let mut stop_reason = StopReason::MaxSteps;
 
         for _ in 0..options.max_steps {
-            let parent = self.tets.parent(tet) as usize;
+            let parent = self.tets.parent(tet);
             let p = self.tets.coords(mesh, tet);
             let shape = tet4::tet4_shape(&p);
-            let mut v = [
-                sign * field[3 * parent],
-                sign * field[3 * parent + 1],
-                sign * field[3 * parent + 2],
-            ];
+            let mut v = self.velocity(tet, field, sign);
             let mut speed = norm(v);
             if speed <= 0.0 {
                 stop_reason = StopReason::ZeroField;
                 break;
             }
 
-            // 入ってきた面の向こうへ場が押し戻している＝面の両側の場が向かい合っている。
-            // そのまま進むと要素の外へ出るので、面に沿って滑らせる（モジュール冒頭を参照）
+            // 入ってきた面の向こうへ場が押し戻しているなら、面に沿って滑らせる
             if let Some(entry) = entry_face {
-                let g = shape.grad[entry];
-                let g2 = dot(g, g);
-                let rate = dot(g, v);
-                // 押し戻しが丸め誤差の大きさなら滑らせない（場が面や稜線にぴったり沿う
-                // ときは法線成分が ±10⁻¹⁶ 程度で、符号はたまたま決まる）。滑らせると
-                // 稜線のまわりの四面体を歩幅ゼロで巡り続ける。この程度の押し戻しを
-                // 無視して外へはみ出す量は、要素の大きさの SLIDE_RATIO 倍以下
-                if rate < 0.0 && -rate > SLIDE_RATIO * speed * g2.sqrt() {
-                    // ∇N_entry は面に垂直なので、その成分を落とせば面に沿った向きが残る
-                    let k = rate / g2;
-                    v = [v[0] - k * g[0], v[1] - k * g[1], v[2] - k * g[2]];
-                    let along = norm(v);
-                    if along <= SINK_RATIO * speed {
+                match slide_along_face(shape.grad[entry], v, speed) {
+                    Slide::NotNeeded => {}
+                    Slide::Along(along, along_speed) => (v, speed) = (along, along_speed),
+                    Slide::Stuck => {
                         stop_reason = StopReason::Sink;
                         break;
                     }
-                    speed = along;
                 }
             }
 
-            // λ_i(x + s v) = λ_i(x) + s (∇N_i · v) が 0 になる最小の s
-            let lambda = barycentric(&shape, p[0], x);
             let size = tet_size(&p);
-            let mut best_s = f64::INFINITY;
-            let mut exit_face = usize::MAX;
-            for (i, &l) in lambda.iter().enumerate() {
-                let g = shape.grad[i];
-                let rate = dot(g, v);
-                if rate >= 0.0 {
-                    continue; // その面からは遠ざかっている
-                }
-                // 面の上に載っている点は丸めで λ がわずかに負になりうる
-                let s = -l.max(0.0) / rate;
-                // 入ってきた面の上に居るあいだは、そこを出口にしても進まない。
-                // ただし**候補から外してしまってはいけない**——本当にそこが最も近い
-                // 出口のときに、より遠い面まで突き抜けてメッシュの外へ出てしまう
-                // （電極の縁で電流が表面に平行に流れる場所で実際に起きた）
-                if Some(i) == entry_face && s * speed <= 1.0e-9 * size {
-                    continue;
-                }
-                if s >= 0.0 && s < best_s {
-                    best_s = s;
-                    exit_face = i;
-                }
-            }
+            let lambda = barycentric(&shape, p[0], x);
+            let (best_s, exit_face) = nearest_exit(&shape, lambda, v, speed, size, entry_face);
             let step_length = best_s * speed;
             if !best_s.is_finite() || step_length > MAX_STEP_IN_SIZES * size {
                 // 稜線や頂点に載り続けて出口が決まらない。そこまでを返す
@@ -379,21 +342,16 @@ impl Navigator {
 
             if length + step_length >= options.max_length {
                 let s = (options.max_length - length) / speed;
-                x = [x[0] + s * v[0], x[1] + s * v[1], x[2] + s * v[2]];
-                points.extend_from_slice(&x);
-                elements.push(parent as u32);
+                points.extend_from_slice(&advance(x, s, v));
+                elements.push(parent);
                 length = options.max_length;
                 stop_reason = StopReason::MaxLength;
                 break;
             }
 
-            x = [
-                x[0] + best_s * v[0],
-                x[1] + best_s * v[1],
-                x[2] + best_s * v[2],
-            ];
+            x = advance(x, best_s, v);
             points.extend_from_slice(&x);
-            elements.push(parent as u32);
+            elements.push(parent);
             length += step_length;
 
             match self.adjacency.neighbour(tet, exit_face) {
@@ -434,6 +392,79 @@ impl Navigator {
     }
 }
 
+/// 入ってきた面に沿って滑らせるかどうか（[`slide_along_face`]）。
+enum Slide {
+    /// 場は面から離れる向きか、面にぴったり沿っている。場のまま進む
+    NotNeeded,
+    /// 面に沿った向きと、その速さ
+    Along([f64; 3], f64),
+    /// 面に沿った成分も無い（流れの行き止まり）
+    Stuck,
+}
+
+/// 入ってきた面の向こうへ場が押し戻している＝面の両側の場が向かい合っているとき、
+/// 面の法線成分を落とす。そのまま進むと要素の外へ出る（モジュール冒頭を参照）。
+///
+/// `grad` は入ってきた面の対頂点の ∇N（面に垂直で、要素の内側を向く）。
+fn slide_along_face(grad: [f64; 3], v: [f64; 3], speed: f64) -> Slide {
+    let g2 = dot(grad, grad);
+    let rate = dot(grad, v);
+    // 押し戻しが丸め誤差の大きさなら滑らせない（場が面や稜線にぴったり沿うときは
+    // 法線成分が ±10⁻¹⁶ 程度で、符号はたまたま決まる）。滑らせると稜線のまわりの
+    // 四面体を歩幅ゼロで巡り続ける。この程度の押し戻しを無視して外へはみ出す量は、
+    // 要素の大きさの SLIDE_RATIO 倍以下
+    if rate < 0.0 && -rate > SLIDE_RATIO * speed * g2.sqrt() {
+        let k = rate / g2;
+        let v = [v[0] - k * grad[0], v[1] - k * grad[1], v[2] - k * grad[2]];
+        let along = norm(v);
+        if along <= SINK_RATIO * speed {
+            return Slide::Stuck;
+        }
+        return Slide::Along(v, along);
+    }
+    Slide::NotNeeded
+}
+
+/// `λ_i(x + s v) = λ_i(x) + s (∇N_i · v)` が 0 になる最小の `s` と、その面。
+///
+/// 出口が決まらなければ `s` は無限大（面の番号に意味は無い）。
+fn nearest_exit(
+    shape: &tet4::Tet4Shape,
+    lambda: [f64; 4],
+    v: [f64; 3],
+    speed: f64,
+    size: f64,
+    entry_face: Option<usize>,
+) -> (f64, usize) {
+    let mut best_s = f64::INFINITY;
+    let mut exit_face = usize::MAX;
+    for (i, &l) in lambda.iter().enumerate() {
+        let rate = dot(shape.grad[i], v);
+        if rate >= 0.0 {
+            continue; // その面からは遠ざかっている
+        }
+        // 面の上に載っている点は丸めで λ がわずかに負になりうる
+        let s = -l.max(0.0) / rate;
+        // 入ってきた面の上に居るあいだは、そこを出口にしても進まない。
+        // ただし**候補から外してしまってはいけない**——本当にそこが最も近い
+        // 出口のときに、より遠い面まで突き抜けてメッシュの外へ出てしまう
+        // （電極の縁で電流が表面に平行に流れる場所で実際に起きた）
+        if Some(i) == entry_face && s * speed <= 1.0e-9 * size {
+            continue;
+        }
+        if s >= 0.0 && s < best_s {
+            best_s = s;
+            exit_face = i;
+        }
+    }
+    (best_s, exit_face)
+}
+
+/// `x + s v`。
+fn advance(x: [f64; 3], s: f64, v: [f64; 3]) -> [f64; 3] {
+    [x[0] + s * v[0], x[1] + s * v[1], x[2] + s * v[2]]
+}
+
 /// 四面体の代表寸法（最大辺長）[m]。
 fn tet_size(p: &[[f64; 3]; 4]) -> f64 {
     let mut worst: f64 = 0.0;
@@ -461,9 +492,15 @@ fn barycentric(shape: &tet4::Tet4Shape, p0: [f64; 3], x: [f64; 3]) -> [f64; 4] {
     lambda
 }
 
+/// 位置 `x` が四面体の中（面の上を含む）にあるか。面の上の点は丸めでわずかに負になりうる。
+fn is_inside(shape: &tet4::Tet4Shape, p0: [f64; 3], x: [f64; 3]) -> bool {
+    barycentric(shape, p0, x).iter().all(|&l| l >= -1.0e-12)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorKind;
 
     /// nx × 1 × 1 の直方体を Kuhn 分割した棒（x 方向に伸びる、長さ 1）。
     fn bar(nx: usize) -> Mesh {

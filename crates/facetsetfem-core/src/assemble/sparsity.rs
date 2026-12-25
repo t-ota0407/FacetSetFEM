@@ -9,9 +9,10 @@
 
 use crate::assemble::adjacency::{NodeElements, build_node_elements};
 use crate::assemble::csr::CsrMatrix;
+use crate::assemble::rowwise::ROWS_PER_TASK;
 use crate::error::{FacetSetFemError, Result, format_sample_list};
 use crate::mesh::Mesh;
-use crate::solver::amg::rowwise::ROWS_PER_TASK;
+use crate::parallel::split_by_sizes;
 use rayon::prelude::*;
 
 /// エラーに並べる最大件数。
@@ -104,14 +105,7 @@ pub fn build_sparsity_with(mesh: &Mesh, adjacency: &NodeElements) -> Result<CsrM
 
     // 3. 塊ごとに写す（塊どうしで書く場所は重ならない）
     let mut col_idx = vec![0u32; total];
-    let mut pieces: Vec<&mut [u32]> = Vec::with_capacity(n_blocks);
-    let mut rest: &mut [u32] = &mut col_idx;
-    for (_, cols) in &blocks {
-        let (head, tail) = std::mem::take(&mut rest).split_at_mut(cols.len());
-        pieces.push(head);
-        rest = tail;
-    }
-    pieces
+    split_by_sizes(&mut col_idx, blocks.iter().map(|(_, cols)| cols.len()))
         .into_par_iter()
         .zip(blocks.par_iter())
         .for_each(|(out, (_, cols))| out.copy_from_slice(cols));

@@ -16,7 +16,7 @@
 //! 記号パス（非ゼロ数を数える）→ 数値パス（値を入れる）。
 
 use crate::assemble::csr::CsrMatrix;
-use crate::solver::amg::rowwise;
+use crate::assemble::rowwise;
 
 /// 1 行ぶんの作業領域（sparse accumulator）。
 ///

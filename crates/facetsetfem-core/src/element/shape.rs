@@ -120,6 +120,22 @@ pub fn point_geometry<E: ShapeFunctions>(points: &[[f64; 3]], local: [f64; 3]) -
     }
 }
 
+/// 積分点での幾何量と `sign · det J`。`sign · det J ≤ 0` ならエラー
+/// （`sign` の意味は [`stiffness_with_sign`]）。
+#[inline]
+fn checked_geometry<E: ShapeFunctions>(
+    points: &[[f64; 3]],
+    local: [f64; 3],
+    sign: f64,
+) -> Result<(PointGeometry, f64)> {
+    let geometry = point_geometry::<E>(points, local);
+    let det = sign * geometry.det_jacobian;
+    if det <= 0.0 || det.is_nan() {
+        return Err(negative_jacobian(det));
+    }
+    Ok((geometry, det))
+}
+
 /// 要素剛性行列と体積（SPEC §2.3）。
 ///
 /// `k` は `MAX_ELEMENT_NODES × MAX_ELEMENT_NODES` の作業領域。
@@ -149,11 +165,7 @@ pub fn stiffness_with_sign<E: ShapeFunctions>(
     }
     let mut volume = 0.0;
     for point in E::quadrature() {
-        let geometry = point_geometry::<E>(points, point.local);
-        let det = sign * geometry.det_jacobian;
-        if det <= 0.0 || det.is_nan() {
-            return Err(negative_jacobian(det));
-        }
+        let (geometry, det) = checked_geometry::<E>(points, point.local, sign)?;
         let scale = point.weight * det;
         volume += scale;
         for j in 0..E::NODES {
@@ -180,11 +192,7 @@ pub fn stiffness_row_with_sign<E: ShapeFunctions>(
 ) -> Result<[f64; MAX_ELEMENT_NODES]> {
     let mut out = [0.0f64; MAX_ELEMENT_NODES];
     for point in E::quadrature() {
-        let geometry = point_geometry::<E>(points, point.local);
-        let det = sign * geometry.det_jacobian;
-        if det <= 0.0 || det.is_nan() {
-            return Err(negative_jacobian(det));
-        }
+        let (geometry, det) = checked_geometry::<E>(points, point.local, sign)?;
         let scale = point.weight * det;
         let g = geometry.grad[row];
         for (j, value) in out.iter_mut().enumerate().take(E::NODES) {
@@ -210,10 +218,7 @@ pub fn power_with_sign<E: ShapeFunctions>(
 ) -> Result<f64> {
     let mut power = 0.0;
     for point in E::quadrature() {
-        let det = sign * point_geometry::<E>(points, point.local).det_jacobian;
-        if det <= 0.0 || det.is_nan() {
-            return Err(negative_jacobian(det));
-        }
+        let (_, det) = checked_geometry::<E>(points, point.local, sign)?;
         let e = electric_field::<E>(points, phi, point.local);
         let j = sigma.apply(e);
         power += point.weight * det * (e[0] * j[0] + e[1] * j[1] + e[2] * j[2]);
@@ -230,10 +235,7 @@ pub fn volume<E: ShapeFunctions>(points: &[[f64; 3]]) -> Result<f64> {
 pub fn volume_with_sign<E: ShapeFunctions>(points: &[[f64; 3]], sign: f64) -> Result<f64> {
     let mut total = 0.0;
     for point in E::quadrature() {
-        let det = sign * point_geometry::<E>(points, point.local).det_jacobian;
-        if det <= 0.0 || det.is_nan() {
-            return Err(negative_jacobian(det));
-        }
+        let (_, det) = checked_geometry::<E>(points, point.local, sign)?;
         total += point.weight * det;
     }
     Ok(total)

@@ -13,7 +13,7 @@
 //! 凝集は O(nnz) で、CG 本体に比べれば軽い。並列化して再現性を失う取引はしない。
 
 use crate::assemble::csr::CsrMatrix;
-use crate::solver::amg::rowwise;
+use crate::assemble::rowwise;
 
 /// 凝集の結果。
 #[derive(Debug, Clone)]

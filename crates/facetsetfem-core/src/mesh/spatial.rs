@@ -136,16 +136,6 @@ impl CellGrid {
         }
         &self.items[self.starts[c] as usize..self.starts[c + 1] as usize]
     }
-
-    /// 格子の分割数。
-    pub fn dims(&self) -> [usize; 3] {
-        self.dims
-    }
-
-    /// 登録された `(四面体, 格子)` の組の総数。メモリの目安。
-    pub fn n_entries(&self) -> usize {
-        self.items.len()
-    }
 }
 
 /// 格子の分割数を決める。
@@ -247,7 +237,7 @@ mod tests {
         mesh.nodes = crate::mesh::Nodes::new(mesh.nodes.ids().to_vec(), coords);
         let tets = TetView::build(&mesh).unwrap();
         let grid = CellGrid::build(&mesh, &tets);
-        assert!(grid.dims().iter().all(|&d| d >= 1));
-        assert!(grid.n_entries() >= tets.len());
+        assert!(grid.dims.iter().all(|&d| d >= 1));
+        assert!(grid.items.len() >= tets.len());
     }
 }

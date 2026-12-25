@@ -27,16 +27,13 @@ pub(crate) fn metres_per_unit(unit: &str) -> PyResult<f64> {
 #[pyfunction]
 pub(crate) fn set_language(code: &str) -> PyResult<()> {
     let lang = facetsetfem_core::Language::parse(code).ok_or_else(|| {
-        to_py(
-            facetsetfem_core::FacetSetFemError::new(
-                facetsetfem_core::ErrorKind::Case,
-                facetsetfem_core::tr!("Unknown language: {code}", "知らない言語です: {code}"),
-            )
-            .with_hint(facetsetfem_core::tr!(
+        to_py(facetsetfem_core::FacetSetFemError::case(
+            facetsetfem_core::tr!("Unknown language: {code}", "知らない言語です: {code}"),
+            facetsetfem_core::tr!(
                 "Use \"en\" or \"ja\"",
                 "\"en\" か \"ja\" を指定してください"
-            )),
-        )
+            ),
+        ))
     })?;
     facetsetfem_core::set_language(lang);
     Ok(())

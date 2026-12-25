@@ -18,7 +18,7 @@
 //!
 //! [`iso_surface`]: crate::mesh::iso_surface
 
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 use crate::geom::{dot, norm, scale, sub};
 use crate::mesh::isosurface::{Builder, Cutting};
 use crate::mesh::tetview::TetView;
@@ -39,31 +39,29 @@ impl Plane {
     /// 点 `origin` を通り、法線が `normal` の平面。`normal` は長さ 1 でなくてよい。
     pub fn new(origin: [f64; 3], normal: [f64; 3]) -> Result<Self> {
         if origin.iter().any(|v| !v.is_finite()) {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "The position of the section plane is not a number: {origin:?}",
                     "切断面の位置が数値になっていません: {origin:?}"
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Give the plane position as finite coordinates in m",
-                "平面の位置は m 単位の有限な座標で指定してください"
-            )));
+                crate::tr!(
+                    "Give the plane position as finite coordinates in m",
+                    "平面の位置は m 単位の有限な座標で指定してください"
+                ),
+            ));
         }
         let length = norm(normal);
         if !length.is_finite() || length == 0.0 {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "Invalid normal of the section plane: {normal:?}",
                     "切断面の法線が不正です: {normal:?}"
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Give the normal as a finite vector of nonzero length (e.g. [0, 0, 1])",
-                "法線は長さが 0 でない有限なベクトルで指定してください（例: [0, 0, 1]）"
-            )));
+                crate::tr!(
+                    "Give the normal as a finite vector of nonzero length (e.g. [0, 0, 1])",
+                    "法線は長さが 0 でない有限なベクトルで指定してください（例: [0, 0, 1]）"
+                ),
+            ));
         }
         Ok(Self {
             origin,

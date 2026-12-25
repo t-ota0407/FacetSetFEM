@@ -40,7 +40,6 @@ pub mod aggregate;
 pub mod coarse;
 pub mod cycle;
 pub mod prolongation;
-pub mod rowwise;
 pub mod spmm;
 
 use crate::assemble::csr::CsrMatrix;
@@ -205,53 +204,26 @@ pub fn setup_with<'a>(
         let omega = 4.0 / (3.0 * rho);
         let inv_diag: Vec<f64> = current.diagonal().iter().map(|d| 1.0 / d).collect();
 
-        let last = n <= options.coarse_size || levels.len() + 1 >= options.max_levels;
-        if last {
-            levels.push(Level {
-                a: current,
-                inv_diag,
-                omega,
-                nullspace,
-                transfer: None,
-            });
-            break;
-        }
-
-        // --- 粗化 -------------------------------------------------------
-        let theta = options.strength_threshold * options.strength_decay.powi(levels.len() as i32);
-        let strength = aggregate::strength_graph(&current, theta);
-        let agg = aggregate::aggregate(&strength, n);
-        if agg.count as f64 > n as f64 * options.max_coarsening_ratio || agg.count == 0 {
-            // 粗化が進まない（強連結がほとんど無い等）。ここを最粗レベルにする
-            levels.push(Level {
-                a: current,
-                inv_diag,
-                omega,
-                nullspace,
-                transfer: None,
-            });
-            break;
-        }
-
-        let af = prolongation::filtered(&current, &strength, &nullspace)?;
-        let omega_p = 4.0 / (3.0 * prolongation::spectral_bound(&af)?);
-        // A_f はこのあと使わないので、複製せずにその場で平滑化行列へ書き換える
-        let smoother = prolongation::into_jacobi_smoother(af, omega_p);
-        let (p0, coarse_null) = prolongation::tentative(&agg, &nullspace)?;
-        let p = spmm::spmm(&smoother, &p0);
-        let r = p.transpose();
-
-        // Galerkin 粗行列 A_c = R (A P)
-        let ap = spmm::spmm(&current, &p);
-        let coarse_a = spmm::spmm(&r, &ap);
-
+        let at_limit = n <= options.coarse_size || levels.len() + 1 >= options.max_levels;
+        let coarser = if at_limit {
+            None
+        } else {
+            coarsen(&current, &nullspace, options, levels.len())?
+        };
+        let (transfer, next) = match coarser {
+            Some(c) => (Some(c.transfer), Some((c.a, c.nullspace))),
+            None => (None, None),
+        };
         levels.push(Level {
             a: current,
             inv_diag,
             omega,
             nullspace,
-            transfer: Some(Transfer { p, r }),
+            transfer,
         });
+        let Some((coarse_a, coarse_null)) = next else {
+            break;
+        };
         current = Cow::Owned(coarse_a);
         nullspace = coarse_null;
     }
@@ -265,6 +237,47 @@ pub fn setup_with<'a>(
         postsmooth: options.postsmooth,
         strength_threshold: options.strength_threshold,
     })
+}
+
+/// 1 段粗いレベル。
+struct Coarser {
+    a: CsrMatrix,
+    nullspace: Vec<f64>,
+    transfer: Transfer,
+}
+
+/// レベル `depth` の行列 `a` から 1 段粗いレベルを作る（SPEC §4.5）。
+///
+/// 粗化が進まない（強連結がほとんど無い等）なら `None`。そのレベルを最粗にする。
+fn coarsen(
+    a: &CsrMatrix,
+    nullspace: &[f64],
+    options: &AmgOptions,
+    depth: usize,
+) -> Result<Option<Coarser>> {
+    let n = a.n_rows();
+    let theta = options.strength_threshold * options.strength_decay.powi(depth as i32);
+    let strength = aggregate::strength_graph(a, theta);
+    let agg = aggregate::aggregate(&strength, n);
+    if agg.count as f64 > n as f64 * options.max_coarsening_ratio || agg.count == 0 {
+        return Ok(None);
+    }
+
+    let af = prolongation::filtered(a, &strength, nullspace)?;
+    let omega = 4.0 / (3.0 * prolongation::spectral_bound(&af)?);
+    // A_f はこのあと使わないので、複製せずにその場で平滑化行列へ書き換える
+    let smoother = prolongation::into_jacobi_smoother(af, omega);
+    let (p0, coarse_null) = prolongation::tentative(&agg, nullspace)?;
+    let p = spmm::spmm(&smoother, &p0);
+    let r = p.transpose();
+
+    // Galerkin 粗行列 A_c = R (A P)
+    let ap = spmm::spmm(a, &p);
+    Ok(Some(Coarser {
+        a: spmm::spmm(&r, &ap),
+        nullspace: coarse_null,
+        transfer: Transfer { p, r },
+    }))
 }
 
 #[cfg(test)]

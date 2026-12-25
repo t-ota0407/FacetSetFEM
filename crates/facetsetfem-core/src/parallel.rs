@@ -2,6 +2,7 @@
 //!
 //! - 振り分け（計数ソート）＋組ごとの並べ替え（[`bucket_sort`]）。外表面の抽出（面 2.4 億件）と
 //!   節点 → 要素の表（参照 2.4 億件）で使う
+//! - 長さの違う区間への切り分け（[`split_by_sizes`]）
 //! - 大きな列の解放を別スレッドに任せる（[`drop_in_background`]）
 
 use rayon::prelude::*;
@@ -83,14 +84,7 @@ pub(crate) struct Scattered<T> {
 impl<T> Scattered<T> {
     /// 組ごとの可変スライス。
     pub fn buckets_mut(&mut self) -> Vec<&mut [T]> {
-        let mut out = Vec::with_capacity(self.sizes.len());
-        let mut rest: &mut [T] = &mut self.items;
-        for &size in &self.sizes {
-            let (head, tail) = std::mem::take(&mut rest).split_at_mut(size);
-            out.push(head);
-            rest = tail;
-        }
-        out
+        split_by_sizes(&mut self.items, self.sizes.iter().copied())
     }
 }
 
@@ -204,12 +198,38 @@ pub(crate) fn drop_in_background<T: Send + 'static>(v: Vec<T>) {
         .spawn(move || drop(v));
 }
 
+/// 可変スライスを、長さの列 `sizes` に従って先頭から順に切り分ける。
+///
+/// `par_chunks_mut` は等分割しかできないので、長さの違う区間をタスクに配るために使う。
+/// 区間どうしは重ならないので、並列に書いても結果は逐次と同じ。
+pub(crate) fn split_by_sizes<T>(
+    mut data: &mut [T],
+    sizes: impl IntoIterator<Item = usize>,
+) -> Vec<&mut [T]> {
+    let sizes = sizes.into_iter();
+    let mut out = Vec::with_capacity(sizes.size_hint().0);
+    for size in sizes {
+        out.push(
+            data.split_off_mut(..size)
+                .expect("区間の長さの合計は、切り分ける列の長さを超えない"),
+        );
+    }
+    out
+}
+
 /// これより大きな列の解放は別のスレッドに任せる（[`drop_in_background`]）。
 const BACKGROUND_DROP_BYTES: usize = 64 << 20;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slice_is_split_into_pieces_of_the_given_sizes() {
+        let mut data = [0u32, 1, 2, 3, 4, 5];
+        let pieces = split_by_sizes(&mut data, [1, 0, 3, 2]);
+        assert_eq!(pieces, [&[0][..], &[], &[1, 2, 3], &[4, 5]]);
+    }
 
     #[test]
     fn bucket_sort_gives_exactly_the_full_sort() {

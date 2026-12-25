@@ -129,16 +129,6 @@ impl CoordSystems {
         }
         self.systems.get(&cid).copied()
     }
-
-    /// 定義されている座標系の数（基本座標系は数えない）。
-    pub fn len(&self) -> usize {
-        self.systems.len()
-    }
-
-    /// 何も定義されていないか。
-    pub fn is_empty(&self) -> bool {
-        self.systems.is_empty()
-    }
 }
 
 /// 定義を解決して座標系を組み立てる。

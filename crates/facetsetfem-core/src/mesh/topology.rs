@@ -228,17 +228,6 @@ impl Surface {
         }
         (tris, owners)
     }
-
-    /// 各節点が外表面に載っているかのフラグ。
-    pub fn node_flags(&self, n_nodes: usize) -> Vec<bool> {
-        let mut flags = vec![false; n_nodes];
-        for f in &self.faces {
-            for &n in f.nodes() {
-                flags[n as usize] = true;
-            }
-        }
-        flags
-    }
 }
 
 /// 外表面を抽出する。
@@ -251,7 +240,7 @@ impl Surface {
 /// 以前は 7.8 秒（逐次の面の列挙 4.0 秒 + 比較ソート 2.8 秒）、いまは 1.8 秒
 /// （並べ替えは振り分けソート `parallel::bucket_sort`。SPEC §8 の「2026-09」）。
 pub fn extract_surface(mesh: &Mesh) -> Result<Surface> {
-    surface_from_sorted(mesh, all_faces_sorted(mesh), Boundaries::Outer)
+    surface_from_sorted(mesh, faces_sorted(mesh, None), Boundaries::Outer)
 }
 
 /// 全領域の境界面を 1 回で取り出す（領域ごとの表示・半透明・非表示。SPEC §6.3）。
@@ -264,33 +253,44 @@ pub fn extract_surface(mesh: &Mesh) -> Result<Surface> {
 /// 領域の境目の面は 2 枚（両側）入るので、面キーの並び（[`Surface::find`] で使うもの）は
 /// 重複を含む。この面の集まりは描画のためだけに使うこと。
 pub fn extract_region_boundaries(mesh: &Mesh) -> Result<Surface> {
-    surface_from_sorted(mesh, all_faces_sorted(mesh), Boundaries::BetweenRegions)
+    surface_from_sorted(mesh, faces_sorted(mesh, None), Boundaries::BetweenRegions)
 }
 
-/// 全ソリッド要素の全面を、面キーの順に並べる。
-fn all_faces_sorted(mesh: &Mesh) -> Vec<FaceEntry> {
-    // ブロックごとの面の通し番号の始まり。ブロックの中では要素あたりの面の数が一定なので、
-    // 面の通し番号から要素と局所面番号が決まる
-    let mut blocks = Vec::with_capacity(mesh.solids.len());
+/// ソリッド要素の全面を、面キーの順に並べる。`pid` を与えるとその領域の要素だけ。
+fn faces_sorted(mesh: &Mesh, pid: Option<PropId>) -> Vec<FaceEntry> {
+    // ブロックごとの面の通し番号の始まりと、（領域を絞るなら）その領域の要素のブロック内の番号
+    // （昇順）。ブロックの中では要素あたりの面の数が一定なので、面の通し番号から要素と
+    // 局所面番号が決まる
+    let mut segments = Vec::with_capacity(mesh.solids.len());
     let (mut first_face, mut first_element) = (0usize, 0usize);
     for block in &mesh.solids {
-        blocks.push((first_face, first_element, block, block.kind().faces()));
-        first_face += block.len() * block.kind().faces().len();
+        let members: Option<Vec<u32>> = pid.map(|pid| {
+            (0..block.len() as u32)
+                .into_par_iter()
+                .filter(|&i| block.pids()[i as usize] == pid)
+                .collect()
+        });
+        let faces = block.kind().faces();
+        let n_elements = members.as_ref().map_or(block.len(), Vec::len);
+        segments.push((first_face, first_element, block, faces, members));
+        first_face += n_elements * faces.len();
         first_element += block.len();
     }
     // 面の通し番号 k → (面の節点, 節点数, 要素の通し番号, 局所面番号)
     let face = |k: usize| {
-        let at = blocks.partition_point(|&(start, ..)| start <= k) - 1;
-        let (start, first_element, block, faces) = blocks[at];
-        let (i, lf) = ((k - start) / faces.len(), (k - start) % faces.len());
+        let at = segments.partition_point(|&(start, ..)| start <= k) - 1;
+        let (start, first_element, block, faces, members) = &segments[at];
+        let (m, lf) = ((k - start) / faces.len(), (k - start) % faces.len());
+        let i = members.as_ref().map_or(m, |members| members[m] as usize);
         let conn = block.conn_of(i);
         let local = faces[lf];
         let mut nodes = [0u32; 4];
-        for (m, &l) in local.iter().enumerate() {
-            nodes[m] = conn[l];
+        for (q, &l) in local.iter().enumerate() {
+            nodes[q] = conn[l];
         }
         (nodes, local.len(), (first_element + i) as u32, lf as u8)
     };
+    // 振り分けソートで並べる（要素 216 万個・面 864 万枚で、比較ソートより速い）
     bucket_sort(
         first_face,
         mesh.nodes.len(),
@@ -327,52 +327,7 @@ enum Boundaries {
 /// 外表面の抽出と同じく、面キーの出現回数が 1 の面を拾う（対象をその領域の要素に絞るだけ）。
 /// 領域に要素が無ければ空。
 pub fn extract_region_surface(mesh: &Mesh, pid: PropId) -> Result<Surface> {
-    // ブロックごとに、その領域の要素（ブロック内の番号、昇順）と、面の通し番号の始まり
-    let mut segments = Vec::with_capacity(mesh.solids.len());
-    let (mut first_face, mut first_element) = (0usize, 0usize);
-    for block in &mesh.solids {
-        let members: Vec<u32> = (0..block.len() as u32)
-            .into_par_iter()
-            .filter(|&i| block.pids()[i as usize] == pid)
-            .collect();
-        let faces = block.kind().faces();
-        let n_faces = members.len() * faces.len();
-        segments.push((first_face, first_element, block, faces, members));
-        first_face += n_faces;
-        first_element += block.len();
-    }
-    // 面の通し番号 k → (面の節点, 節点数, 要素の通し番号, 局所面番号)。外表面の抽出と同じく
-    // 振り分けソートで並べる（要素 216 万個・面 864 万枚で、比較ソートより速い）
-    let face = |k: usize| {
-        let at = segments.partition_point(|&(start, ..)| start <= k) - 1;
-        let (start, first_element, block, faces, members) = &segments[at];
-        let (m, lf) = ((k - start) / faces.len(), (k - start) % faces.len());
-        let i = members[m] as usize;
-        let conn = block.conn_of(i);
-        let local = faces[lf];
-        let mut nodes = [0u32; 4];
-        for (q, &l) in local.iter().enumerate() {
-            nodes[q] = conn[l];
-        }
-        (nodes, local.len(), (first_element + i) as u32, lf as u8)
-    };
-    let entries = bucket_sort(
-        first_face,
-        mesh.nodes.len(),
-        |k| {
-            let (nodes, len, ..) = face(k);
-            nodes[..len]
-                .iter()
-                .copied()
-                .min()
-                .expect("面には節点がある")
-        },
-        |k| {
-            let (nodes, len, element, lf) = face(k);
-            (face_key(&nodes[..len]), element, lf)
-        },
-    );
-    surface_from_sorted(mesh, entries, Boundaries::Outer)
+    surface_from_sorted(mesh, faces_sorted(mesh, Some(pid)), Boundaries::Outer)
 }
 
 /// 面キーの順に並べた面の列から、出現回数 1 の面（境界）を拾って [`Surface`] にする。
@@ -614,7 +569,6 @@ CTETRA,10,1,1,2,3,4
         // 表面積 = 3 つの直角三角形 (1/2 ずつ) + 斜面 (√3/2)
         let expected = 1.5 + 3.0f64.sqrt() / 2.0;
         assert!((s.total_area(&mesh) - expected).abs() < 1e-14);
-        assert!(s.node_flags(4).iter().all(|&f| f));
     }
 
     #[test]

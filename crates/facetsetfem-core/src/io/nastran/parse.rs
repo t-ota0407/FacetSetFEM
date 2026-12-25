@@ -1,36 +1,28 @@
-//! 論理カードから [`Mesh`] を組み立てる（SPEC §3.1）。
+//! 論理カードを 1 枚ずつ解釈して [`RawModel`] に溜める（SPEC §3.1）。
 //!
-//! Nastran のバルクデータは**カードの出現順に依存しない**ので、
-//! 読み込み中は要素の接続を節点 ID のまま溜め、最後にまとめて索引へ解決する。
+//! 溜めたものを [`Mesh`] に組み立てるのは [`super::build`]。
 //!
 //! 方針は SPEC §3.1 の「厳しく、かつ親切に」。
 //! 未対応カードは黙って捨てず、カード名・件数・最初の行番号を集計して報告する。
 
-use super::coord::{self, CoordDefinition, CoordKind};
+use super::build::RawModel;
+use super::coord::{CoordDefinition, CoordKind};
 use super::field::{parse_int, parse_real};
 use super::reader::{BulkReader, Card};
-use crate::element::hex8::Hex8;
-use crate::element::penta6::Penta6;
-use crate::element::shape;
-use crate::element::tet10::{self, Orientation};
-use crate::element::{ElementKind, tet4_signed_volume};
-use crate::error::{ErrorKind, FacetSetFemError, Result, format_sample_list};
-use crate::mesh::{ElemId, ElementBlock, IdMap, Mesh, NodeId, NodeIndex, Nodes, PropId, Property};
+use super::report::ReadReport;
+use crate::element::{ElementKind, shape};
+use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::mesh::{Mesh, Property};
 use crate::provenance::HashingReader;
 use crate::units::LengthUnit;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 内容は理解できるが、電流場解析には使わないカード。件数だけ数える。
 const IGNORED_CARDS: &[&str] = &[
     "MAT1", "MAT2", "MAT3", "MAT4", "MAT5", "MAT8", "MAT9", "PARAM", "ENDDATA",
 ];
-
-/// エラー一覧に並べる最大件数。
-const SAMPLE_LIMIT: usize = 20;
 
 /// 節点フィールドのエラーに出す名前（G1〜G10）。
 ///
@@ -61,82 +53,6 @@ const NODE_ID: FieldName = ("node ID", "節点 ID");
 const ELEMENT_ID: FieldName = ("element ID", "要素 ID");
 const PROPERTY_ID: FieldName = ("property ID (PID)", "プロパティ ID (PID)");
 const COORD_ID: FieldName = ("coordinate system ID (CID)", "座標系 ID (CID)");
-
-/// 退化要素とみなす無次元体積のしきい値。`|V| / h³` がこれ以下なら潰れている。
-///
-/// 形の良い四面体では `V / h³ ≈ 0.118`。極端に薄いスライバ要素を誤検出しないよう、
-/// 「数値的に完全に潰れている」ものだけを捕まえる値にしてある。
-const DEGENERATE_VOLUME_RATIO: f64 = 1.0e-12;
-
-/// 未対応カードの集計。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardCount {
-    /// カード名
-    pub name: String,
-    /// 出現回数
-    pub count: usize,
-    /// 最初に現れた行番号
-    pub first_line: usize,
-}
-
-/// 読み込みレポート（SPEC §6.2 の「読み込みレポート」に出す内容）。
-#[derive(Debug, Clone, Default)]
-pub struct ReadReport {
-    /// 読み込んだファイル
-    pub file: PathBuf,
-    /// 読んだ物理行数
-    pub lines: usize,
-    /// 認識したカードごとの件数（カード名の昇順）
-    pub card_counts: Vec<(String, usize)>,
-    /// 未対応だったカードの集計
-    pub unsupported: Vec<CardCount>,
-    /// 警告（致命的ではないが利用者が知るべきこと）
-    pub warnings: Vec<String>,
-    /// 読み込んだファイル全体の SHA-256（16 進小文字。`sha256sum` と同じ値）
-    ///
-    /// **解いたメッシュそのもののハッシュ**として実行サマリに残す（SPEC §5.5）。
-    /// ファイルから読んだときだけ入る（[`read_nastran_from`] では `None`）。
-    pub sha256: Option<String>,
-}
-
-impl fmt::Display for ReadReport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ja = crate::i18n::is_ja();
-        let file = self.file.display();
-        let lines = self.lines;
-        if ja {
-            writeln!(f, "読み込み: {file} （{lines} 行）")?;
-        } else {
-            writeln!(f, "Read: {file} ({lines} lines)")?;
-        }
-        for (name, count) in &self.card_counts {
-            if ja {
-                writeln!(f, "  {name:<8} {count} 件")?;
-            } else {
-                writeln!(f, "  {name:<8} {count}")?;
-            }
-        }
-        for u in &self.unsupported {
-            let (name, count, first) = (&u.name, u.count, u.first_line);
-            if ja {
-                writeln!(
-                    f,
-                    "  [未対応] {name} {count} 件（最初の出現: {first} 行目）"
-                )?;
-            } else {
-                writeln!(
-                    f,
-                    "  [unsupported] {name} ×{count} (first seen at line {first})"
-                )?;
-            }
-        }
-        let head = if ja { "警告" } else { "warning" };
-        for w in &self.warnings {
-            writeln!(f, "  [{head}] {w}")?;
-        }
-        Ok(())
-    }
-}
 
 /// Nastran バルクデータファイルを読み込む。
 ///
@@ -187,72 +103,20 @@ pub fn read_nastran_from<R: BufRead>(
     let name = name.as_ref();
     let mut bulk = BulkReader::new(reader);
     let mut card = Card::new();
-    let mut builder = Builder::new(length_unit);
+    let mut model = RawModel::new(length_unit);
     loop {
         match bulk.next_card(&mut card) {
-            Ok(true) => builder.add_card(&card).map_err(|e| e.or_file(name))?,
+            Ok(true) => model.add_card(&card).map_err(|e| e.or_file(name))?,
             Ok(false) => break,
             Err(e) => return Err(e.or_file(name)),
         }
     }
-    builder
+    model
         .finish(name, bulk.lines_read())
         .map_err(|e| e.or_file(name))
 }
 
-/// 要素種ごとの、まだ ID 解決していない生の接続。
-#[derive(Debug)]
-struct RawBlock {
-    ids: Vec<ElemId>,
-    pids: Vec<PropId>,
-    conn_ids: Vec<NodeId>,
-    /// 要素ごとの行番号（エラー報告用）
-    lines: Vec<u32>,
-}
-
-impl RawBlock {
-    fn new() -> Self {
-        Self {
-            ids: Vec::new(),
-            pids: Vec::new(),
-            conn_ids: Vec::new(),
-            lines: Vec::new(),
-        }
-    }
-}
-
-struct Builder {
-    unit: LengthUnit,
-    node_ids: Vec<NodeId>,
-    /// ファイルに書かれたままの座標。単位換算と座標変換は `finish()` でまとめて行う
-    node_coords: Vec<f64>,
-    /// CP が 0 でない節点だけの `(節点索引, CID)`。ほとんどの入力では空
-    node_cp: Vec<(u32, u32)>,
-    /// CORD2R / CORD2C / CORD2S の定義
-    coord_definitions: BTreeMap<u32, CoordDefinition>,
-    blocks: BTreeMap<ElementKind, RawBlock>,
-    properties: BTreeMap<PropId, Property>,
-    card_counts: BTreeMap<String, usize>,
-    unsupported: BTreeMap<String, (usize, usize)>,
-    warnings: Vec<String>,
-}
-
-impl Builder {
-    fn new(unit: LengthUnit) -> Self {
-        Self {
-            unit,
-            node_ids: Vec::new(),
-            node_coords: Vec::new(),
-            node_cp: Vec::new(),
-            coord_definitions: BTreeMap::new(),
-            blocks: BTreeMap::new(),
-            properties: BTreeMap::new(),
-            card_counts: BTreeMap::new(),
-            unsupported: BTreeMap::new(),
-            warnings: Vec::new(),
-        }
-    }
-
+impl RawModel {
     fn add_card(&mut self, card: &Card) -> Result<()> {
         let name = card.name();
         match name {
@@ -412,13 +276,7 @@ impl Builder {
                  継続行を確認してください"
             )));
         }
-        let blank: Vec<&str> = (4..10)
-            .filter(|&k| card.field(3 + k).is_empty())
-            .map(|k| {
-                let (en, ja) = NODE_FIELD_NAMES[k];
-                if crate::i18n::is_ja() { ja } else { en }
-            })
-            .collect();
+        let blank = blank_node_fields(card, 4..10);
         if !blank.is_empty() {
             return Err(FacetSetFemError::unsupported(crate::tr!(
                 "A CTETRA with only some of its mid-side nodes is not supported (blank: {})",
@@ -462,11 +320,16 @@ impl Builder {
                 kind.card_name()
             )));
         }
-        let block = self.blocks.entry(kind).or_insert_with(RawBlock::new);
+        self.push_element(card, kind, eid, pid)
+    }
+
+    /// 要素の ID・PID・節点 ID を溜める。
+    fn push_element(&mut self, card: &Card, kind: ElementKind, eid: u32, pid: u32) -> Result<()> {
+        let block = self.blocks.entry(kind).or_default();
         block.ids.push(eid);
         block.pids.push(pid);
         block.lines.push(card.line() as u32);
-        for (k, name) in NODE_FIELD_NAMES.iter().take(n).enumerate() {
+        for (k, name) in NODE_FIELD_NAMES.iter().take(kind.node_count()).enumerate() {
             block.conn_ids.push(field_id(card, 3 + k, *name)?);
         }
         Ok(())
@@ -478,23 +341,16 @@ impl Builder {
     /// 一部だけのものは CTETRA と同じく扱わない。後ろに構造用の欄が続くので、
     /// CTETRA のように「最後の空でない欄」では判定できず、G4〜G6 を 1 つずつ見る。
     fn tria6(&mut self, card: &Card) -> Result<()> {
-        let blank: Vec<usize> = (3..6).filter(|&k| card.field(3 + k).is_empty()).collect();
+        let blank = blank_node_fields(card, 3..6);
         match blank.len() {
             0 => self.shell(card, ElementKind::Tria6),
             3 => self.shell(card, ElementKind::Tria3),
             _ => {
                 let eid = field_id(card, 1, ELEMENT_ID)?;
-                let names: Vec<&str> = blank
-                    .iter()
-                    .map(|&k| {
-                        let (en, ja) = NODE_FIELD_NAMES[k];
-                        if crate::i18n::is_ja() { ja } else { en }
-                    })
-                    .collect();
                 Err(FacetSetFemError::unsupported(crate::tr!(
                     "A CTRIA6 with only some of its mid-side nodes is not supported (blank: {})",
                     "辺の中点の一部だけを書いた CTRIA6 には対応していません（空欄: {}）",
-                    names.join(", ")
+                    blank.join(", ")
                 ))
                 .with_line(card.line())
                 .with_card("CTRIA6")
@@ -509,18 +365,10 @@ impl Builder {
 
     /// `CTRIA3 / CQUAD4 EID PID G1 ... [THETA/MCID ZOFFS]`
     fn shell(&mut self, card: &Card, kind: ElementKind) -> Result<()> {
-        let n = kind.node_count();
         let eid = field_id(card, 1, ELEMENT_ID)?;
         let pid = field_id(card, 2, PROPERTY_ID)?;
-        let block = self.blocks.entry(kind).or_insert_with(RawBlock::new);
-        block.ids.push(eid);
-        block.pids.push(pid);
-        block.lines.push(card.line() as u32);
-        for (k, name) in NODE_FIELD_NAMES.iter().take(n).enumerate() {
-            block.conn_ids.push(field_id(card, 3 + k, *name)?);
-        }
         // THETA/MCID・ZOFFS 以降は構造解析用なので読み飛ばす
-        Ok(())
+        self.push_element(card, kind, eid, pid)
     }
 
     /// `PSOLID PID MID ...` / `PSHELL PID MID1 T ...`
@@ -557,459 +405,6 @@ impl Builder {
         }
         Ok(())
     }
-
-    fn finish(self, name: &Path, lines: usize) -> Result<(Mesh, ReadReport)> {
-        let Builder {
-            unit,
-            node_ids,
-            mut node_coords,
-            node_cp,
-            coord_definitions,
-            blocks,
-            properties,
-            card_counts,
-            unsupported,
-            mut warnings,
-        } = self;
-
-        // --- 座標変換と単位換算（SPEC §3.1 / §3.2）---
-        //
-        // CORD2* の A・B・C はファイルの単位で書かれているので、変換を先に済ませ、
-        // SI への換算は最後にまとめて掛ける
-        if !node_cp.is_empty() {
-            let systems = coord::resolve(&coord_definitions)?;
-            for &(index, cid) in &node_cp {
-                let Some(system) = systems.get(cid) else {
-                    return Err(FacetSetFemError::model(crate::tr!(
-                        "The coordinate system CID={cid} referenced by GRID is not defined",
-                        "GRID が参照する座標系 CID={cid} が定義されていません"
-                    ))
-                    .with_card("GRID")
-                    .with_entity(crate::tr!(
-                        "node ID={}",
-                        "節点 ID={}",
-                        node_ids[index as usize]
-                    ))
-                    .with_hint(crate::tr!(
-                        "Define that CID with CORD2R / CORD2C / CORD2S",
-                        "CORD2R / CORD2C / CORD2S でその CID を定義してください"
-                    )));
-                };
-                let k = index as usize * 3;
-                let local = [node_coords[k], node_coords[k + 1], node_coords[k + 2]];
-                node_coords[k..k + 3].copy_from_slice(&system.to_basic(local));
-            }
-        }
-        let scale = unit.to_meters();
-        if scale != 1.0 {
-            for value in &mut node_coords {
-                *value *= scale;
-            }
-        }
-
-        if node_ids.is_empty() {
-            return Err(FacetSetFemError::model(crate::tr!(
-                "There are no GRID cards",
-                "GRID カードが 1 枚もありません"
-            ))
-            .with_hint(crate::tr!(
-                "Check that the bulk data section (BEGIN BULK ... ENDDATA) contains GRID cards \
-                 and that the file is not empty",
-                "バルクデータセクション（BEGIN BULK 〜 ENDDATA）に GRID があるか、\
-                 ファイルが空でないかを確認してください"
-            )));
-        }
-
-        // --- 節点 ID → 索引 ---
-        let idmap = IdMap::build(&node_ids).map_err(|dups| {
-            let list: Vec<String> = dups.iter().map(|d| d.to_string()).collect();
-            FacetSetFemError::model(crate::tr!(
-                "Duplicate node IDs ({}): {}",
-                "節点 ID が重複しています（{} 件）: {}",
-                dups.len(),
-                format_sample_list(&list, SAMPLE_LIMIT)
-            ))
-            .with_card("GRID")
-            .with_hint(crate::tr!(
-                "Two or more GRID cards have the same ID. Remove the duplicates",
-                "同じ ID の GRID が 2 枚以上あります。重複を取り除いてください"
-            ))
-        })?;
-
-        // --- 接続を索引へ解決 ---
-        let mut solids: Vec<ElementBlock> = Vec::new();
-        let mut shells: Vec<ElementBlock> = Vec::new();
-        let mut all_element_ids: Vec<(ElemId, &'static str)> = Vec::new();
-        let mut referenced = vec![false; node_ids.len()];
-
-        for (kind, raw) in blocks {
-            let n = kind.node_count();
-            let mut conn: Vec<NodeIndex> = Vec::with_capacity(raw.conn_ids.len());
-            for (e, chunk) in raw.conn_ids.chunks_exact(n).enumerate() {
-                for (k, &gid) in chunk.iter().enumerate() {
-                    let Some(idx) = idmap.get(gid) else {
-                        return Err(FacetSetFemError::model(crate::tr!(
-                            "Node ID {gid} is not defined as a GRID",
-                            "節点 ID {gid} が GRID として定義されていません"
-                        ))
-                        .with_line(raw.lines[e] as usize)
-                        .with_card(kind.card_name())
-                        .with_field(3 + k)
-                        .with_entity(crate::tr!("element EID={}", "要素 EID={}", raw.ids[e]))
-                        .with_hint(crate::tr!(
-                            "Add a GRID card with ID {gid}, or fix the node IDs of the {}",
-                            "GRID カードに ID {gid} を追加するか、{} の節点 ID を修正してください",
-                            kind.card_name()
-                        )));
-                    };
-                    referenced[idx as usize] = true;
-                    conn.push(idx);
-                }
-            }
-            for &id in &raw.ids {
-                all_element_ids.push((id, kind.card_name()));
-            }
-            let block = ElementBlock::new(kind, raw.ids, raw.pids, conn);
-            if kind.is_solid() {
-                solids.push(block);
-            } else {
-                shells.push(block);
-            }
-        }
-
-        // --- 要素 ID の重複 ---
-        all_element_ids.sort_unstable();
-        let mut dup_elems: Vec<String> = Vec::new();
-        for w in all_element_ids.windows(2) {
-            if w[0].0 == w[1].0 {
-                dup_elems.push(format!("EID={} ({} / {})", w[0].0, w[0].1, w[1].1));
-            }
-        }
-        if !dup_elems.is_empty() {
-            dup_elems.dedup();
-            return Err(FacetSetFemError::model(crate::tr!(
-                "Duplicate element IDs ({}): {}",
-                "要素 ID が重複しています（{} 件）: {}",
-                dup_elems.len(),
-                format_sample_list(&dup_elems, SAMPLE_LIMIT)
-            ))
-            .with_hint(crate::tr!(
-                "Element IDs must be unique across all element cards",
-                "要素 ID は全要素カードを通して一意でなければなりません"
-            )));
-        }
-
-        // --- プロパティの参照整合性 ---
-        let mut solid_properties: Vec<Property> = Vec::new();
-        let mut shell_properties: Vec<Property> = Vec::new();
-        // 同じ PID をソリッドとシェルの両方が使っていれば、両方の一覧に載せる
-        let mut used: BTreeSet<(PropId, bool)> = BTreeSet::new();
-        for block in solids.iter().chain(shells.iter()) {
-            for &pid in block.pids() {
-                used.insert((pid, block.kind().is_solid()));
-            }
-        }
-        for &(pid, is_solid) in &used {
-            match properties.get(&pid) {
-                Some(p) => {
-                    let expected = if is_solid { "PSOLID" } else { "PSHELL" };
-                    if p.card != expected {
-                        warnings.push(crate::tr!(
-                            "PID={pid} is defined by {}, but is referenced by {} elements",
-                            "PID={pid} は {} で定義されていますが、{} 要素から参照されています",
-                            p.card,
-                            if is_solid {
-                                crate::tr!("solid", "ソリッド")
-                            } else {
-                                crate::tr!("shell", "シェル")
-                            }
-                        ));
-                    }
-                    if is_solid {
-                        solid_properties.push(p.clone());
-                    } else {
-                        shell_properties.push(p.clone());
-                    }
-                }
-                None => {
-                    // 領域一覧が欠けると GUI で σ を割り当てられなくなるので補完する
-                    warnings.push(crate::tr!(
-                        "Some elements reference PID={pid}, but there is no matching {} card. \
-                         It was registered as a region automatically",
-                        "PID={pid} を参照する要素がありますが、対応する {} カードがありません。\
-                         領域として自動的に登録しました",
-                        if is_solid { "PSOLID" } else { "PSHELL" }
-                    ));
-                    let p = Property {
-                        pid,
-                        mid: None,
-                        card: if is_solid { "PSOLID" } else { "PSHELL" },
-                    };
-                    if is_solid {
-                        solid_properties.push(p);
-                    } else {
-                        shell_properties.push(p);
-                    }
-                }
-            }
-        }
-        let unused: Vec<String> = properties
-            .keys()
-            .filter(|&&pid| !used.contains(&(pid, true)) && !used.contains(&(pid, false)))
-            .map(|pid| pid.to_string())
-            .collect();
-        if !unused.is_empty() {
-            warnings.push(crate::tr!(
-                "Some properties are not referenced by any element ({}): PID={}",
-                "どの要素からも参照されていないプロパティがあります（{} 件）: PID={}",
-                unused.len(),
-                format_sample_list(&unused, SAMPLE_LIMIT)
-            ));
-        }
-
-        // --- 孤立節点 ---
-        let orphans: Vec<String> = referenced
-            .iter()
-            .enumerate()
-            .filter(|&(_, &r)| !r)
-            .map(|(i, _)| node_ids[i].to_string())
-            .collect();
-        if !orphans.is_empty() {
-            warnings.push(crate::tr!(
-                "Some isolated nodes are not referenced by any element ({}): ID={}",
-                "どの要素からも参照されていない孤立節点があります（{} 件）: ID={}",
-                orphans.len(),
-                format_sample_list(&orphans, SAMPLE_LIMIT)
-            ));
-        }
-
-        let mesh = Mesh {
-            nodes: Nodes::new(node_ids, node_coords),
-            solids,
-            shells,
-            solid_properties,
-            shell_properties,
-            length_unit: unit,
-            source: Some(name.to_path_buf()),
-        };
-
-        if mesh.n_solid_elements() == 0 {
-            warnings.push(crate::tr!(
-                "There are no solid elements (CTETRA / CPENTA / CHEXA). The model cannot be analysed",
-                "ソリッド要素（CTETRA / CPENTA / CHEXA）が 1 つもありません。解析はできません"
-            ));
-        }
-        check_tet4_geometry(&mesh, &mut warnings)?;
-        check_isoparametric_geometry(&mesh)?;
-        check_tet10_geometry(&mesh, &mut warnings)?;
-        // 次数の混在・中点の食い違いは解く前にも必ず止める（SPEC §2.3）。
-        // 表示だけしたい場合があるので、読み込みでは警告に留める（孤立節点と同じ扱い）
-        if let Err(e) = crate::mesh::check_orders(&mesh) {
-            warnings.push(match e.hint() {
-                Some(hint) => format!("{} ({hint})", e.message()),
-                None => e.message().to_string(),
-            });
-        }
-
-        let report = ReadReport {
-            file: name.to_path_buf(),
-            lines,
-            card_counts: card_counts.into_iter().collect(),
-            unsupported: unsupported
-                .into_iter()
-                .map(|(name, (count, first_line))| CardCount {
-                    name,
-                    count,
-                    first_line,
-                })
-                .collect(),
-            warnings,
-            sha256: None,
-        };
-        Ok((mesh, report))
-    }
-}
-
-/// Tet4 の退化・節点順序を検査する（SPEC §3.1）。
-///
-/// - 体積が数値的にゼロ ＝ 潰れた要素。剛性行列が作れないのでエラー
-/// - 体積が負 ＝ 節点順序の反転。要素剛性は |V| を使うので計算は可能。警告に留める
-///
-/// Hex8 / Penta6 は積分点ごとにヤコビアンを見る必要があるので
-/// [`check_isoparametric_geometry`] で別に扱う。
-fn check_tet4_geometry(mesh: &Mesh, warnings: &mut Vec<String>) -> Result<()> {
-    let Some(block) = mesh.block(ElementKind::Tet4) else {
-        return Ok(());
-    };
-    let mut degenerate: Vec<String> = Vec::new();
-    let mut inverted: Vec<String> = Vec::new();
-    for e in 0..block.len() {
-        let c = block.conn_of(e);
-        let p = [
-            mesh.nodes.coord(c[0]),
-            mesh.nodes.coord(c[1]),
-            mesh.nodes.coord(c[2]),
-            mesh.nodes.coord(c[3]),
-        ];
-        let v = tet4_signed_volume(&p);
-        let h = mesh.element_max_edge(block, e);
-        if h <= 0.0 || v.abs() <= DEGENERATE_VOLUME_RATIO * h * h * h {
-            degenerate.push(block.ids()[e].to_string());
-        } else if v < 0.0 {
-            inverted.push(block.ids()[e].to_string());
-        }
-    }
-    if !degenerate.is_empty() {
-        return Err(FacetSetFemError::model(crate::tr!(
-            "Some CTETRA elements are degenerate with zero volume ({}): EID={}",
-            "体積がゼロの退化した CTETRA があります（{} 件）: EID={}",
-            degenerate.len(),
-            format_sample_list(&degenerate, SAMPLE_LIMIT)
-        ))
-        .with_card("CTETRA")
-        .with_hint(crate::tr!(
-            "The 4 nodes lie in one plane, or the same node is referenced more than once. \
-             Fix these elements in the mesh generator",
-            "4 節点が同一平面上にあるか、同じ節点を重複して参照しています。\
-             メッシュ生成側で該当要素を修正してください"
-        )));
-    }
-    if !inverted.is_empty() {
-        warnings.push(crate::tr!(
-            "Some CTETRA elements have reversed node order (negative signed volume) ({}): EID={}. \
-             The element stiffness uses |V|, so the results are not affected",
-            "節点順序が反転している（符号付き体積が負の）CTETRA があります（{} 件）: EID={}。\
-             要素剛性は |V| で計算するため結果には影響しません",
-            inverted.len(),
-            format_sample_list(&inverted, SAMPLE_LIMIT)
-        ));
-    }
-    Ok(())
-}
-
-/// Hex8 / Penta6 のヤコビアンを検査する（SPEC §2.3 / §3.1）。
-///
-/// これらの要素は Tet4 と違い `det J` が要素内で一定でないため、
-/// **全ての積分点**で正であることを確かめる必要がある。1 点でも `det J ≤ 0` なら
-/// 要素剛性が作れないので、EID を挙げてエラーにする。
-///
-/// Tet4 の「符号付き体積が負なら警告」（節点順序の反転にすぎない）と扱いが違うのは、
-/// 六面体・五面体では負のヤコビアンが単なる反転とは限らず、
-/// 面がねじれて自己交差している場合があるため。どちらなのかを読み込み時に
-/// 判定するより、EID を出して直してもらうほうが確実で親切。
-///
-/// アセンブリでも同じ検査をしているが（`element::shape::stiffness`）、
-/// ここで見ておくと**全ての不正要素を一度に**報告できる。
-fn check_isoparametric_geometry(mesh: &Mesh) -> Result<()> {
-    for kind in [ElementKind::Hex8, ElementKind::Penta6] {
-        let Some(block) = mesh.block(kind) else {
-            continue;
-        };
-        let mut bad: Vec<String> = Vec::new();
-        for e in 0..block.len() {
-            let conn = block.conn_of(e);
-            let mut buffer = [[0.0f64; 3]; shape::MAX_ELEMENT_NODES];
-            let points = &mut buffer[..conn.len()];
-            mesh.gather_coords(conn, points);
-            let volume = match kind {
-                ElementKind::Hex8 => shape::volume::<Hex8>(points),
-                _ => shape::volume::<Penta6>(points),
-            };
-            let h = mesh.element_max_edge(block, e);
-            let degenerate = match volume {
-                Ok(v) => h <= 0.0 || v <= DEGENERATE_VOLUME_RATIO * h * h * h,
-                Err(_) => true,
-            };
-            if degenerate {
-                bad.push(block.ids()[e].to_string());
-            }
-        }
-        if !bad.is_empty() {
-            let card = kind.card_name();
-            let order = match kind {
-                ElementKind::Hex8 => crate::tr!(
-                    "G1–G4 form the bottom face, counterclockwise when seen from the G5–G8 side, and G5–G8 lie directly above them",
-                    "G1〜G4 が底面（G5〜G8 の側から見て反時計回り）、G5〜G8 がその真上"
-                ),
-                _ => crate::tr!(
-                    "G1–G3 form the bottom face, counterclockwise when seen from the G4–G6 side, and G4–G6 lie directly above them",
-                    "G1〜G3 が底面（G4〜G6 の側から見て反時計回り）、G4〜G6 がその真上"
-                ),
-            };
-            return Err(FacetSetFemError::model(crate::tr!(
-                "Some {card} elements have a non-positive Jacobian ({}): EID={}",
-                "ヤコビアンが正でない {card} があります（{} 件）: EID={}",
-                bad.len(),
-                format_sample_list(&bad, SAMPLE_LIMIT)
-            ))
-            .with_card(card)
-            .with_hint(crate::tr!(
-                "The node order is reversed, or the element is collapsed or twisted. For {card}, {order}. \
-                 Fix these elements in the mesh generator",
-                "節点の並びが逆か、要素が潰れている／ねじれています。{card} の並びは {order} です。\
-                 メッシュ生成側で該当要素を修正してください"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// 10 節点の CTETRA のヤコビアンを検査する（SPEC §2.3 / §3.1）。
-///
-/// 辺が曲がりうるので、10 節点と積分点の全てで `det J` の符号を見る
-/// （[`tet10::orientation`]）。
-///
-/// - 符号が混じる・ゼロになる ＝ 中点が辺の中央から離れすぎて要素が裏返っている。エラー
-/// - 全ての点で負 ＝ 節点順序の反転。Tet4 と同じく |det J| で計算できるので警告に留める
-/// - 体積が数値的にゼロ ＝ 潰れた要素。エラー
-fn check_tet10_geometry(mesh: &Mesh, warnings: &mut Vec<String>) -> Result<()> {
-    let Some(block) = mesh.block(ElementKind::Tet10) else {
-        return Ok(());
-    };
-    let mut bad: Vec<String> = Vec::new();
-    let mut inverted: Vec<String> = Vec::new();
-    for e in 0..block.len() {
-        let mut points = [[0.0f64; 3]; 10];
-        mesh.gather_coords(block.conn_of(e), &mut points);
-        let h = mesh.element_max_edge(block, e);
-        let degenerate = match tet10::volume(&points) {
-            Ok(v) => h <= 0.0 || v <= DEGENERATE_VOLUME_RATIO * h * h * h,
-            Err(_) => true,
-        };
-        if degenerate {
-            bad.push(block.ids()[e].to_string());
-        } else if tet10::orientation(&points) == Orientation::Inverted {
-            inverted.push(block.ids()[e].to_string());
-        }
-    }
-    if !bad.is_empty() {
-        return Err(FacetSetFemError::model(crate::tr!(
-            "Some 10-node CTETRA elements are collapsed, or their Jacobian changes sign inside \
-             the element ({}): EID={}",
-            "潰れているか、要素の中でヤコビアンの符号が変わる 10 節点の CTETRA があります\
-             （{} 件）: EID={}",
-            bad.len(),
-            format_sample_list(&bad, SAMPLE_LIMIT)
-        ))
-        .with_card("CTETRA")
-        .with_hint(crate::tr!(
-            "A mid-side node (G5–G10) is too far from the middle of its edge, or the corners \
-             lie in one plane. Fix these elements in the mesh generator",
-            "辺の中点（G5〜G10）が辺の中央から離れすぎているか、頂点が同一平面上にあります。\
-             メッシュ生成側で該当要素を修正してください"
-        )));
-    }
-    if !inverted.is_empty() {
-        warnings.push(crate::tr!(
-            "Some 10-node CTETRA elements have reversed node order (negative Jacobian) ({}): \
-             EID={}. The element stiffness uses |det J|, so the results are not affected",
-            "節点順序が反転している（ヤコビアンが負の）10 節点の CTETRA があります（{} 件）: \
-             EID={}。要素剛性は |det J| で計算するため結果には影響しません",
-            inverted.len(),
-            format_sample_list(&inverted, SAMPLE_LIMIT)
-        ));
-    }
-    Ok(())
 }
 
 // --- フィールド読み取りのヘルパ ---------------------------------------------
@@ -1054,12 +449,24 @@ fn field_real(card: &Card, i: usize, default: f64) -> Result<f64> {
     })
 }
 
+/// 節点の欄 `range`（0 が G1）のうち、空欄のものの名前。
+fn blank_node_fields(card: &Card, range: std::ops::Range<usize>) -> Vec<&'static str> {
+    range
+        .filter(|&k| card.field(3 + k).is_empty())
+        .map(|k| field_name(NODE_FIELD_NAMES[k]))
+        .collect()
+}
+
+/// 表示言語に合わせたフィールド名。
+fn field_name((en, ja): FieldName) -> &'static str {
+    if crate::i18n::is_ja() { ja } else { en }
+}
+
 /// ID フィールド（1 以上の整数）を読む。
 fn field_id(card: &Card, i: usize, what: FieldName) -> Result<u32> {
     // 名前はエラーのときだけ選ぶ（要素の節点ごとに呼ばれるので、正常系で言語を引かない）
-    let name = || if crate::i18n::is_ja() { what.1 } else { what.0 };
     let Some(v) = field_int(card, i)? else {
-        let what = name();
+        let what = field_name(what);
         return Err(
             FacetSetFemError::syntax(crate::tr!("{what} is empty", "{what} が空です"))
                 .with_line(card.line())
@@ -1072,7 +479,7 @@ fn field_id(card: &Card, i: usize, what: FieldName) -> Result<u32> {
         );
     };
     if v < 1 || v > u32::MAX as i64 {
-        let what = name();
+        let what = field_name(what);
         return Err(FacetSetFemError::new(
             ErrorKind::Model,
             crate::tr!("{what} is out of range: {v}", "{what} が範囲外です: {v}"),

@@ -9,7 +9,9 @@
 //! の 2 点を最初から満たしておく。こうしておけば異方性の追加が
 //! [`Conductivity::apply`] の分岐 1 つで済み、アセンブリ側は変更不要になる。
 
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
+use crate::mesh::{ElementRef, PropId};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// 導電率 σ [S/m]。
@@ -24,19 +26,18 @@ impl Conductivity {
     /// 等方性導電率を作る。正の有限値でなければエラー。
     pub fn isotropic(sigma: f64) -> Result<Self> {
         if !sigma.is_finite() || sigma <= 0.0 {
-            return Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            return Err(FacetSetFemError::case(
                 crate::tr!(
                     "The conductivity must be a positive finite value: σ = {sigma}",
                     "導電率は正の有限値でなければなりません: σ = {sigma}"
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Conductivities of biological tissue are roughly 0.01–2 S/m (bone 0.02, fat 0.04, \
+                crate::tr!(
+                    "Conductivities of biological tissue are roughly 0.01–2 S/m (bone 0.02, fat 0.04, \
                  skin 0.1, muscle 0.35, etc.). Check that the unit is S/m",
-                "生体組織の導電率は概ね 0.01〜2 S/m の範囲です（骨 0.02、脂肪 0.04、\
+                    "生体組織の導電率は概ね 0.01〜2 S/m の範囲です（骨 0.02、脂肪 0.04、\
                  皮膚 0.1、筋 0.35 など）。単位が S/m になっているか確認してください"
-            )));
+                ),
+            ));
         }
         Ok(Conductivity::Isotropic(sigma))
     }
@@ -60,14 +61,27 @@ impl Conductivity {
             Conductivity::Isotropic(s) => s,
         }
     }
+}
 
-    /// 最大固有値。条件数の見積り（SPEC §4.3）に使う。
-    #[inline]
-    pub fn max_eigenvalue(&self) -> f64 {
-        match *self {
-            Conductivity::Isotropic(s) => s,
-        }
-    }
+/// 要素 `e` の領域の導電率。設定されていなければ、どの PID のどの要素かを添えたエラーにする。
+pub(crate) fn conductivity_of<'a>(
+    conductivity: &'a BTreeMap<PropId, Conductivity>,
+    e: &ElementRef<'_>,
+) -> Result<&'a Conductivity> {
+    conductivity.get(&e.pid).ok_or_else(|| {
+        FacetSetFemError::case(
+            crate::tr!(
+                "No conductivity is set for PID={}",
+                "PID={} に導電率が設定されていません",
+                e.pid
+            ),
+            crate::tr!(
+                "Add σ [S/m] for this PID to the case's materials",
+                "ケースの materials に該当 PID の σ [S/m] を追加してください"
+            ),
+        )
+        .with_entity(crate::tr!("element EID={}", "要素 EID={}", e.id))
+    })
 }
 
 impl fmt::Display for Conductivity {

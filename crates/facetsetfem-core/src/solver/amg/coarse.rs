@@ -134,11 +134,6 @@ impl CoarseSolver {
         self.direct
     }
 
-    /// 最粗レベルの節点数。
-    pub fn n(&self) -> usize {
-        self.n
-    }
-
     /// `A_c x = rhs` の擬似逆行列解（特異な系では `b_c` 成分を落とした代表元、正則な系では解そのもの）。
     ///
     /// [`is_direct`](Self::is_direct) が `false` のときは何もしない。
@@ -243,7 +238,7 @@ mod tests {
         let a = laplacian_1d(n);
         let solver = CoarseSolver::factor(&a, &vec![1.0; n], Gauge::MeanZero);
         assert!(!solver.is_direct());
-        assert_eq!(solver.n(), n);
+        assert_eq!(solver.n, n);
         assert!(solver.l.is_empty(), "密行列を確保している");
     }
 

@@ -440,19 +440,18 @@ fn dispatch(
             let parallel = Backend::Auto.resolve(n) == Backend::CpuParallel;
             run_with(s, lookup, case, progress, parallel, extract)
         }
-        None if resolved == Backend::Cuda => Err(FacetSetFemError::new(
-            ErrorKind::Case,
+        None if resolved == Backend::Cuda => Err(FacetSetFemError::case(
             crate::tr!(
                 "backend: cuda was specified, but no CUDA backend was supplied",
                 "backend: cuda が指定されましたが、CUDA バックエンドが渡されていません"
             ),
-        )
-        .with_hint(crate::tr!(
-            "facetsetfem-core on its own does not depend on CUDA (SPEC §7). Use the Python API, \
+            crate::tr!(
+                "facetsetfem-core on its own does not depend on CUDA (SPEC §7). Use the Python API, \
              or pass a facetsetfem_cuda solver to solve_with",
-            "facetsetfem-core 単体は CUDA に依存しません（SPEC §7）。Python API から使うか、\
+                "facetsetfem-core 単体は CUDA に依存しません（SPEC §7）。Python API から使うか、\
              facetsetfem_cuda のソルバを solve_with に渡してください"
-        ))),
+            ),
+        )),
         None if resolved == Backend::CpuParallel => run_with(
             &BackendSolver(CpuParallel),
             lookup,
@@ -683,17 +682,16 @@ fn apply_reference(
         }
         ReferencePotential::Node(id) => {
             let Some(index) = mesh.nodes.ids().iter().position(|&n| n == id) else {
-                return Err(FacetSetFemError::new(
-                    ErrorKind::Case,
+                return Err(FacetSetFemError::case(
                     crate::tr!(
                         "Node ID {id} given for the reference potential is not in the mesh",
                         "基準電位に指定された節点 ID {id} がメッシュにありません"
                     ),
-                )
-                .with_hint(crate::tr!(
-                    "Specify the ID of an existing GRID",
-                    "存在する GRID の ID を指定してください"
-                )));
+                    crate::tr!(
+                        "Specify the ID of an existing GRID",
+                        "存在する GRID の ID を指定してください"
+                    ),
+                ));
             };
             phi[index]
         }

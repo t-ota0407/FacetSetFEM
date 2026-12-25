@@ -238,26 +238,11 @@ impl PyCase {
         let pids = pids.unwrap_or_default();
         py.detach(|| -> facetsetfem_core::Result<Vec<(String, u32)>> {
             let lookup = mesh.lookup()?;
-            // 指定の無い電極に振る番号。指定された PID とも重ならないよう、まとめて多めに取る
-            let mut free = facetsetfem_core::io::nastran::free_pids(
-                &mesh.inner,
-                self.inner.electrodes.len() + pids.len(),
-            )
-            .into_iter()
-            .filter(|p| !pids.values().any(|q| q == p));
-            let mut sets = Vec::with_capacity(self.inner.electrodes.len());
-            for e in &self.inner.electrodes {
-                let faces = facetsetfem_core::case::resolve_faces(&lookup, e)?;
-                let pid = match pids.get(&e.name) {
-                    Some(&pid) => pid,
-                    None => free.next().expect("候補は電極の数より多く取ってある"),
-                };
-                sets.push(facetsetfem_core::io::nastran::ShellSet {
-                    name: e.name.clone(),
-                    pid,
-                    faces: faces.iter().map(|&f| lookup.face_trace(f)).collect(),
-                });
-            }
+            let sets = facetsetfem_core::io::nastran::electrode_shell_sets(
+                &lookup,
+                &self.inner.electrodes,
+                &pids,
+            )?;
             facetsetfem_core::io::nastran::write_nastran(&path, &mesh.inner, &sets, unit)?;
             Ok(sets.into_iter().map(|s| (s.name, s.pid)).collect())
         })

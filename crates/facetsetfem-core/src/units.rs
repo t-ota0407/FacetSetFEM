@@ -4,7 +4,7 @@
 //! Nastran ファイルには単位情報が無いため、読み込み時に長さ単位を受け取って
 //! ここで m に換算する（SPEC §3.2）。
 
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 use std::fmt;
 
 /// 入力メッシュの長さ単位。
@@ -57,17 +57,16 @@ impl LengthUnit {
             "cm" | "centimeter" | "centimetre" => Ok(LengthUnit::Centimeter),
             "m" | "meter" | "metre" => Ok(LengthUnit::Meter),
             "in" | "inch" | "inches" => Ok(LengthUnit::Inch),
-            other => Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            other => Err(FacetSetFemError::case(
                 crate::tr!(
                     "Cannot interpret as a length unit: \"{other}\"",
                     "長さ単位として解釈できません: \"{other}\""
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Specify one of mm / cm / m / inch",
-                "mm / cm / m / inch のいずれかを指定してください"
-            ))),
+                crate::tr!(
+                    "Specify one of mm / cm / m / inch",
+                    "mm / cm / m / inch のいずれかを指定してください"
+                ),
+            )),
         }
     }
 }

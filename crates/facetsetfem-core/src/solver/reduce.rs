@@ -99,25 +99,9 @@ pub fn par_dot(a: &[f64], b: &[f64]) -> f64 {
     sum(&partial)
 }
 
-/// 並列版の平均。逐次版と**ビット単位で一致する**。
-pub fn par_mean(v: &[f64]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    par_sum(v) / v.len() as f64
-}
-
 /// 決定的な 2 ノルム。
 pub fn norm2(v: &[f64]) -> f64 {
     dot(v, v).sqrt()
-}
-
-/// 決定的な平均。
-pub fn mean(v: &[f64]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    sum(v) / v.len() as f64
 }
 
 #[cfg(test)]
@@ -173,9 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn mean_of_constant_vector() {
-        let v = vec![2.5; 3000];
-        assert!((mean(&v) - 2.5).abs() < 1e-15);
+    fn norm_of_a_small_vector() {
         assert!((norm2(&[3.0, 4.0]) - 5.0).abs() < 1e-15);
     }
 
@@ -187,14 +169,12 @@ mod tests {
             let b: Vec<f64> = (0..n).map(|i| 1.0 / (i as f64 + 1.0)).collect();
             assert_eq!(par_sum(&a), sum(&a), "n = {n}");
             assert_eq!(par_dot(&a, &b), dot(&a, &b), "n = {n}");
-            assert_eq!(par_mean(&a), mean(&a), "n = {n}");
         }
     }
 
     #[test]
     fn empty_inputs() {
         assert_eq!(sum(&[]), 0.0);
-        assert_eq!(mean(&[]), 0.0);
         assert_eq!(dot(&[], &[]), 0.0);
     }
 }

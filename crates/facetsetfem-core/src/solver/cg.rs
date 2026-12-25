@@ -22,8 +22,8 @@
 //! 作業ベクトル（r, z, p, Ap と解）はバックエンドが持つ表現で確保し、
 //! **反復の間はホストへ戻さない**。GPU では VRAM に常駐することになる（SPEC §8 M5）。
 //! CG がホストへ戻すのは内積・総和の結果というスカラーだけで（AMG の前処理は、これに加えて
-//! 最粗レベルの右辺と解を往復させる。SPEC §4.5）、α・β・残差の割り算はホストの `f64` で行う。こうしておくと、スカラー演算の順序がバックエンドによって
-//! 変わりようがない。
+//! 最粗レベルの右辺と解を往復させる。SPEC §4.5）、α・β・残差の割り算はホストの `f64` で
+//! 行う。こうしておくと、スカラー演算の順序がバックエンドによって変わりようがない。
 
 use crate::assemble::csr::CsrMatrix;
 use crate::case::SolverOptions;
@@ -229,8 +229,19 @@ fn iterate<B: LinearBackend>(
     offset: usize,
 ) -> Result<CgReport> {
     let n = rhs.len();
-    let preconditioner = precond.label();
-    let amg_info = precond.amg_info();
+    // 解きながら書き足していく報告。準備の時間は呼び出し側（solve_many）が入れる
+    let mut report = CgReport {
+        iterations: 0,
+        relative_residual: 0.0,
+        converged: false,
+        stalled: false,
+        cancelled: false,
+        history: Vec::new(),
+        backend: backend.name(),
+        preconditioner: precond.label(),
+        amg: precond.amg_info(),
+        setup_seconds: 0.0,
+    };
     // 零空間に直交させる射影。正則な系（SPEC §2.5）では何もしない
     let project = |v: &mut B::Vector| -> Result<()> {
         match gauge {
@@ -247,22 +258,11 @@ fn iterate<B: LinearBackend>(
     project(&mut x)?;
 
     let norm_f = backend.norm2(&f)?;
-    let mut history = Vec::new();
     if norm_f == 0.0 {
         // 電流が入っていない。解は恒等的にゼロ
         phi.fill(0.0);
-        return Ok(CgReport {
-            iterations: 0,
-            relative_residual: 0.0,
-            converged: true,
-            stalled: false,
-            cancelled: false,
-            history,
-            backend: backend.name(),
-            preconditioner,
-            amg: amg_info,
-            setup_seconds: 0.0,
-        });
+        report.converged = true;
+        return Ok(report);
     }
 
     let mut r = backend.zeros(n)?;
@@ -277,21 +277,12 @@ fn iterate<B: LinearBackend>(
     project(&mut r)?;
 
     let mut residual = backend.norm2(&r)? / norm_f;
-    history.push(residual);
+    report.history.push(residual);
+    report.relative_residual = residual;
     if residual < options.tolerance {
         backend.download(&x, phi)?;
-        return Ok(CgReport {
-            iterations: 0,
-            relative_residual: residual,
-            converged: true,
-            stalled: false,
-            cancelled: false,
-            history,
-            backend: backend.name(),
-            preconditioner,
-            amg: amg_info,
-            setup_seconds: 0.0,
-        });
+        report.converged = true;
+        return Ok(report);
     }
 
     precond.apply(backend, a, &r, &mut z)?;
@@ -301,9 +292,6 @@ fn iterate<B: LinearBackend>(
 
     let mut best = residual;
     let mut best_iteration = 0usize;
-    let mut converged = false;
-    let mut stalled = false;
-    let mut cancelled = false;
     let mut iteration = 0usize;
 
     while iteration < options.max_iterations {
@@ -333,17 +321,17 @@ fn iterate<B: LinearBackend>(
         project(&mut r)?;
 
         residual = backend.norm2(&r)? / norm_f;
-        history.push(residual);
+        report.history.push(residual);
 
         if let Some(cb) = progress.as_mut()
             && !cb(offset + iteration, residual)
         {
-            cancelled = true;
+            report.cancelled = true;
             break;
         }
 
         if residual < options.tolerance {
-            converged = true;
+            report.converged = true;
             break;
         }
 
@@ -352,7 +340,7 @@ fn iterate<B: LinearBackend>(
             best = residual;
             best_iteration = iteration;
         } else if iteration - best_iteration >= STALL_WINDOW {
-            stalled = true;
+            report.stalled = true;
             break;
         }
 
@@ -369,18 +357,9 @@ fn iterate<B: LinearBackend>(
     project(&mut x)?;
     backend.download(&x, phi)?;
 
-    Ok(CgReport {
-        iterations: iteration,
-        relative_residual: residual,
-        converged,
-        stalled,
-        cancelled,
-        history,
-        backend: backend.name(),
-        preconditioner,
-        amg: amg_info,
-        setup_seconds: 0.0,
-    })
+    report.iterations = iteration;
+    report.relative_residual = residual;
+    Ok(report)
 }
 
 #[cfg(test)]

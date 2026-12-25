@@ -270,20 +270,12 @@ impl LinearBackend for CpuParallel {
         // AMG の補間 P・制限 R は矩形なので、x は列数、y は行数に合わせる（SPEC §4.5）
         debug_assert_eq!(x.len(), a.n_cols());
         debug_assert_eq!(y.len(), a.n_rows());
-        let (row_ptr, col_idx, values) = (a.row_ptr(), a.col_idx(), a.values());
         y.par_chunks_mut(CHUNK)
             .enumerate()
             .for_each(|(chunk, out)| {
                 let offset = chunk * CHUNK;
                 for (local, yi) in out.iter_mut().enumerate() {
-                    let i = offset + local;
-                    let (s, e) = (row_ptr[i], row_ptr[i + 1]);
-                    // 行内は列番号の昇順に逐次加算（逐次版と同じ順序）
-                    let mut acc = 0.0;
-                    for k in s..e {
-                        acc += values[k] * x[col_idx[k] as usize];
-                    }
-                    *yi = acc;
+                    *yi = a.row_dot(offset + local, x);
                 }
             });
         Ok(())

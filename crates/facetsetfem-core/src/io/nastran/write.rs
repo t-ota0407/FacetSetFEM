@@ -21,12 +21,14 @@
 //! 座標系（CORD2*）は書かない。座標は基本座標系に変換済みのものを書く。
 //! 材料カード（MAT1 など）は読み込みで捨てているので書かない。
 
+use crate::case::{Electrode, FaceLookup, resolve_faces};
 use crate::element::ElementKind;
 use crate::error::{FacetSetFemError, Result};
 use crate::io::output::write_file;
 use crate::mesh::topology::FaceTrace;
 use crate::mesh::{ElemId, Mesh, PropId};
 use crate::units::LengthUnit;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -41,9 +43,38 @@ pub struct ShellSet {
     pub faces: Vec<FaceTrace>,
 }
 
+/// 電極ごとに、書き足すシェル要素の組を作る（電極の並びの順）。
+///
+/// PID は `pids`（電極の名前 → PID）にあればそれを、無ければメッシュの PID とも `pids` の
+/// 番号とも重ならないものを順に振る。
+pub fn electrode_shell_sets(
+    lookup: &FaceLookup<'_>,
+    electrodes: &[Electrode],
+    pids: &BTreeMap<String, PropId>,
+) -> Result<Vec<ShellSet>> {
+    // 指定された PID とも重ならないよう、まとめて多めに取る
+    let mut free = free_pids(lookup.mesh(), electrodes.len() + pids.len())
+        .into_iter()
+        .filter(|p| !pids.values().any(|q| q == p));
+    electrodes
+        .iter()
+        .map(|e| {
+            let faces = resolve_faces(lookup, e)?;
+            Ok(ShellSet {
+                name: e.name.clone(),
+                pid: match pids.get(&e.name) {
+                    Some(&pid) => pid,
+                    None => free.next().expect("候補は電極の数より多く取ってある"),
+                },
+                faces: faces.iter().map(|&f| lookup.face_trace(f)).collect(),
+            })
+        })
+        .collect()
+}
+
 /// 書き足すシェル要素に振る PID の候補。メッシュの PID（ソリッド・シェルとも）と重ならない、
 /// いちばん大きい PID の次から `n` 個。
-pub fn free_pids(mesh: &Mesh, n: usize) -> Vec<PropId> {
+fn free_pids(mesh: &Mesh, n: usize) -> Vec<PropId> {
     let max = mesh
         .solid_pids()
         .into_iter()

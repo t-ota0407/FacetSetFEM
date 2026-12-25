@@ -14,11 +14,12 @@
 //! 零空間に持つので、**CG は何事もなく収束して、境界の近くだけ黙って間違った答えを返す**。
 //! 気づけない壊れ方なので、混ざっていたら止める。
 
-use crate::assemble::adjacency::build_node_elements;
+use crate::assemble::adjacency::{NodeElements, build_node_elements};
 use crate::element::ElementKind;
 use crate::element::tet10::EDGES;
 use crate::error::{FacetSetFemError, Result, format_sample_list};
 use crate::mesh::{ElementBlock, Mesh, NodeIndex, Nodes};
+use crate::parallel::split_by_sizes;
 use rayon::prelude::*;
 
 /// エラー一覧に並べる最大件数。
@@ -90,20 +91,18 @@ pub fn elevate(mesh: &Mesh) -> Result<Mesh> {
     let mut coords = mesh.nodes.coords().to_vec();
     coords.resize(3 * (n + n_edges), 0.0);
     {
-        let midpoints = &mut coords[3 * n..];
-        let mut pieces: Vec<(usize, &mut [f64])> = Vec::new();
-        let mut rest = midpoints;
-        for start in (0..n).step_by(NODES_PER_TASK) {
-            let end = (start + NODES_PER_TASK).min(n);
-            let len = edges.offsets[end] - edges.offsets[start];
-            let (head, tail) = std::mem::take(&mut rest).split_at_mut(3 * len);
-            pieces.push((start, head));
-            rest = tail;
-        }
-        pieces.into_par_iter().for_each(|(start, out)| {
-            let end = (start + NODES_PER_TASK).min(n);
+        let nodes_of = |task: usize| {
+            let start = task * NODES_PER_TASK;
+            start..(start + NODES_PER_TASK).min(n)
+        };
+        let sizes = (0..n.div_ceil(NODES_PER_TASK)).map(|task| {
+            let nodes = nodes_of(task);
+            3 * (edges.offsets[nodes.end] - edges.offsets[nodes.start])
+        });
+        let pieces = split_by_sizes(&mut coords[3 * n..], sizes);
+        pieces.into_par_iter().enumerate().for_each(|(task, out)| {
             let mut at = 0;
-            for a in start..end {
+            for a in nodes_of(task) {
                 let pa = mesh.nodes.coord(a as NodeIndex);
                 for &b in edges.of(a) {
                     let pb = mesh.nodes.coord(b);
@@ -235,6 +234,27 @@ pub fn check_orders(mesh: &Mesh) -> Result<()> {
     if !has_quadratic {
         return Ok(());
     }
+    check_not_mixed(mesh)?;
+
+    let n = mesh.nodes.len();
+    let mut as_corner = vec![false; n];
+    let mut as_mid = vec![false; n];
+    for e in mesh.iter_solids() {
+        for &c in &e.conn[..4] {
+            as_corner[c as usize] = true;
+        }
+        for &m in &e.conn[4..] {
+            as_mid[m as usize] = true;
+        }
+    }
+    check_corner_or_mid(mesh, &as_corner, &as_mid)?;
+    let node_elements = build_node_elements(mesh);
+    check_one_edge_per_mid(mesh, &node_elements, &as_mid)?;
+    check_one_mid_per_edge(mesh, &node_elements, &as_corner)
+}
+
+/// 1 次要素と 2 次要素が混ざっていないこと。
+fn check_not_mixed(mesh: &Mesh) -> Result<()> {
     let linear: Vec<&ElementBlock> = mesh
         .solids
         .iter()
@@ -259,20 +279,12 @@ pub fn check_orders(mesh: &Mesh) -> Result<()> {
              電位がつながりません。すべてを 10 節点の CTETRA にするか、すべてを 1 次要素にしてください"
         )));
     }
+    Ok(())
+}
 
-    let n = mesh.nodes.len();
-    // 1. 頂点として使われているか・中点として使われているか
-    let mut as_corner = vec![false; n];
-    let mut as_mid = vec![false; n];
-    for e in mesh.iter_solids() {
-        for &c in &e.conn[..4] {
-            as_corner[c as usize] = true;
-        }
-        for &m in &e.conn[4..] {
-            as_mid[m as usize] = true;
-        }
-    }
-    let both: Vec<String> = (0..n)
+/// 1. どの節点も「頂点」か「中点」のどちらか一方としてだけ使われていること。
+fn check_corner_or_mid(mesh: &Mesh, as_corner: &[bool], as_mid: &[bool]) -> Result<()> {
+    let both: Vec<String> = (0..mesh.nodes.len())
         .filter(|&i| as_corner[i] && as_mid[i])
         .map(|i| mesh.nodes.id(i as NodeIndex).to_string())
         .collect();
@@ -285,8 +297,15 @@ pub fn check_orders(mesh: &Mesh) -> Result<()> {
         ))
         .with_hint(order_hint()));
     }
+    Ok(())
+}
 
-    let node_elements = build_node_elements(mesh);
+/// 2. 中点の節点は、どの要素から見ても同じ辺（同じ 2 頂点）の中点であること。
+fn check_one_edge_per_mid(
+    mesh: &Mesh,
+    node_elements: &NodeElements,
+    as_mid: &[bool],
+) -> Result<()> {
     // 要素 e の中で節点 m が乗る辺の両端（索引の小さい順）
     let edge_of = |e: u32, m: NodeIndex| -> Option<(NodeIndex, NodeIndex)> {
         let conn = mesh.solid(e as usize).conn;
@@ -296,8 +315,7 @@ pub fn check_orders(mesh: &Mesh) -> Result<()> {
         Some(if a < b { (a, b) } else { (b, a) })
     };
 
-    // 2. 中点の節点が、要素によって別の辺に乗っていないか
-    let ambiguous: Vec<String> = (0..n)
+    let ambiguous: Vec<String> = (0..mesh.nodes.len())
         .into_par_iter()
         .filter(|&m| as_mid[m])
         .filter(|&m| {
@@ -319,9 +337,16 @@ pub fn check_orders(mesh: &Mesh) -> Result<()> {
         ))
         .with_hint(order_hint()));
     }
+    Ok(())
+}
 
-    // 3. 同じ辺の中点が、要素によって別の節点になっていないか
-    let split: Vec<String> = (0..n)
+/// 3. 同じ辺を持つ要素は、その辺の中点に同じ節点を使っていること。
+fn check_one_mid_per_edge(
+    mesh: &Mesh,
+    node_elements: &NodeElements,
+    as_corner: &[bool],
+) -> Result<()> {
+    let split: Vec<String> = (0..mesh.nodes.len())
         .into_par_iter()
         .filter(|&a| as_corner[a])
         .flat_map_iter(|a| {

@@ -19,7 +19,7 @@ pub use penta6::Penta6;
 pub use shape::{MAX_ELEMENT_NODES, QuadraturePoint, ShapeFunctions};
 pub use tet10::Tet10;
 
-use crate::error::{ErrorKind, FacetSetFemError, Result};
+use crate::error::{FacetSetFemError, Result};
 
 /// VTK の五面体（VTK_WEDGE）の節点の並びの約束（SPEC §5.5）。
 ///
@@ -57,19 +57,18 @@ impl WedgeOrder {
         match name {
             "vtk9.7" => Ok(WedgeOrder::Vtk97),
             "vtk9.6" => Ok(WedgeOrder::Vtk96),
-            other => Err(FacetSetFemError::new(
-                ErrorKind::Case,
+            other => Err(FacetSetFemError::case(
                 crate::tr!(
                     "Unknown order of wedge (CPENTA) nodes for VTK: \"{other}\"",
                     "VTK に渡す五面体（CPENTA）の節点の並びが不明です: \"{other}\""
                 ),
-            )
-            .with_hint(crate::tr!(
-                "Use vtk9.7 to open the file in ParaView 6.2 or later (VTK 9.7 or later), \
+                crate::tr!(
+                    "Use vtk9.7 to open the file in ParaView 6.2 or later (VTK 9.7 or later), \
                  and vtk9.6 for ParaView 6.1 or earlier (VTK 9.6 or earlier)",
-                "ParaView 6.2 以降（VTK 9.7 以降）で開くなら vtk9.7、\
+                    "ParaView 6.2 以降（VTK 9.7 以降）で開くなら vtk9.7、\
                  ParaView 6.1 以前（VTK 9.6 以前）で開くなら vtk9.6 を指定してください"
-            ))),
+                ),
+            )),
         }
     }
 
@@ -229,15 +228,6 @@ impl ElementKind {
         match self {
             ElementKind::Tet10 => &TET10_FACE_MIDS,
             _ => &[],
-        }
-    }
-
-    /// この面（節点数）に対応するシェル要素の種類。外表面を三角形／四辺形として扱うときに使う。
-    pub const fn face_kind(n_nodes: usize) -> Option<ElementKind> {
-        match n_nodes {
-            3 => Some(ElementKind::Tria3),
-            4 => Some(ElementKind::Quad4),
-            _ => None,
         }
     }
 }

@@ -142,11 +142,6 @@ impl TetView {
         self.parent[t]
     }
 
-    /// 四面体 → 元要素の対応表。
-    pub fn parents(&self) -> &[u32] {
-        &self.parent
-    }
-
     /// 元のソリッド要素 `e` が生んだ四面体の通し番号の範囲。
     pub fn children(&self, e: usize) -> std::ops::Range<usize> {
         self.offsets[e] as usize..self.offsets[e + 1] as usize
@@ -162,21 +157,6 @@ impl TetView {
             mesh.nodes.coord(c[2]),
             mesh.nodes.coord(c[3]),
         ]
-    }
-
-    /// 要素ごとの値（3 成分）を四面体ごとに配り直す。
-    ///
-    /// E や J をそのまま流線に渡すために使う。恒等分割ならコピーせず借りる。
-    pub fn spread_vectors<'a>(&self, values: &'a [f64]) -> std::borrow::Cow<'a, [f64]> {
-        if self.identity {
-            return std::borrow::Cow::Borrowed(values);
-        }
-        let mut out = Vec::with_capacity(self.len() * 3);
-        for &p in &self.parent {
-            let k = p as usize * 3;
-            out.extend_from_slice(&values[k..k + 3]);
-        }
-        std::borrow::Cow::Owned(out)
     }
 
     /// 分割が幾何的に妥当か（すべての四面体の体積が正か）を調べる。
@@ -560,16 +540,6 @@ mod tests {
             assert_eq!(first.conn, again.conn);
             assert_eq!(first.parent, again.parent);
         }
-    }
-
-    #[test]
-    fn element_values_are_spread_to_the_children() {
-        let mesh = cube_mesh(ElementKind::Hex8, (0..8).collect(), 8);
-        let view = TetView::build(&mesh).unwrap();
-        let field = vec![1.0, 2.0, 3.0];
-        let spread = view.spread_vectors(&field);
-        assert_eq!(spread.len(), 6 * 3);
-        assert!(spread.chunks(3).all(|c| c == [1.0, 2.0, 3.0]));
     }
 
     #[test]
