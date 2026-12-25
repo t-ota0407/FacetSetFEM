@@ -17,11 +17,12 @@ Python 側の文言は**英語をキーにした辞書**（`facetsetfem/locale_j
 
 from __future__ import annotations
 
+from ._core import FacetSetFemError
 from ._core import language as _language
 from ._core import set_language as _set_language
 from .locale_ja import JA
 
-__all__ = ["LANGUAGES", "N_", "error_text", "language", "set_language", "tr"]
+__all__ = ["LANGUAGES", "N_", "language", "make_error", "set_language", "tr"]
 
 #: 選べる言語（コード, その言語での名前）。メニューに並べる
 LANGUAGES = [("en", "English"), ("ja", "日本語")]
@@ -55,9 +56,11 @@ _ERROR_KINDS = {
 }
 
 
-def error_text(message: str, where: str | None = None, hint: str | None = None,
-               kind: str = "setup") -> str:
-    """Python 側で作るエラーの文面。Rust コアの `FacetSetFemError` と同じ体裁にそろえる::
+def make_error(message: str, where: str | None = None, hint: str | None = None,
+               kind: str = "setup") -> FacetSetFemError:
+    """「何が」「どこで」「どうすれば直るか」を揃えたエラーを作る（設計原則 6）。
+
+    Rust コアの `FacetSetFemError` と同じ体裁にそろえる::
 
         [Setup error] 何が起きたか
           Where: どこで
@@ -70,4 +73,4 @@ def error_text(message: str, where: str | None = None, hint: str | None = None,
         text += "\n  " + tr("Where: {where}", where=where)
     if hint:
         text += "\n  " + tr("Fix: {hint}", hint=hint)
-    return text
+    return FacetSetFemError(text)

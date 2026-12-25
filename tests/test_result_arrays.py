@@ -103,9 +103,9 @@ def test_the_gui_does_not_hand_rust_memory_to_vtk(sample_bdf):
     def shares_rust_memory(data) -> bool:
         return any(np.shares_memory(np.asarray(data), a) for a in rust_arrays)
 
-    grid = s.grid()
+    grid = s.scene.grid()
     for name in list(grid.point_data.keys()) + list(grid.cell_data.keys()):
         data = grid.point_data[name] if name in grid.point_data else grid.cell_data[name]
         assert not shares_rust_memory(data), f"体積メッシュの {name} が Rust のメモリを共有している"
-    surface = s.display_surface("phi [V]")
+    surface = s.scene.display_surface("phi [V]")
     assert not shares_rust_memory(surface.point_data["phi [V]"])

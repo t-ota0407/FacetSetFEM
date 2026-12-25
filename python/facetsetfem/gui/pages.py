@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -34,17 +34,11 @@ from PySide6.QtWidgets import (
 from .. import FacetSetFemError, backend_choices, describe_gpus, preconditioner_choices
 from ..i18n import N_, tr
 from .busy import REVEAL_DELAY_MS
-from .state import (
-    AREA_MISMATCH_WARNING,
-    DEFAULT_RESULT_FIELD,
-    NODAL_VALUE_WARNING,
-    SHAPE_FIELD,
-    STALE_COLOR,
-    TISSUE_HINTS,
-    Session,
-    field_by_key,
-    stale_result_message,
-)
+from .electrode_faces import AREA_MISMATCH_WARNING, ElectrodeFaces
+from .fields import DEFAULT_RESULT_FIELD, NODAL_VALUE_WARNING, SHAPE_FIELD, field_by_key
+from .scene import triangles_polydata
+from .state import TISSUE_HINTS
+from .summary import STALE_COLOR, mesh_summary, result_summary, stale_result_message
 from .widgets import MixedValueSpinBox
 
 if TYPE_CHECKING:
@@ -115,7 +109,7 @@ def describe_selection(info: dict) -> tuple[str, bool]:
     2 つ目の戻り値は、指定面積とのずれが警告のしきい値を超えているか。
     """
     text = tr("{n} faces {cm2:.2f} cm²", n=info["n_faces"], cm2=info["area"] * 1e4)
-    mismatch = Session.area_mismatch(info)
+    mismatch = ElectrodeFaces.area_mismatch(info)
     if mismatch is None:
         return text, False
     text += tr(
@@ -172,7 +166,7 @@ class MeshPage(ScrollPage):
         if self.window.session.mesh is None:
             self.text.setPlainText(tr("(no model is open)"))
         else:
-            self.text.setPlainText(self.window.session.mesh_summary())
+            self.text.setPlainText(mesh_summary(self.window.session))
 
 
 class RegionPage(ScrollPage):
@@ -590,20 +584,19 @@ class ElectrodePage(ScrollPage):
     def _reload_patch_pids(self) -> None:
         """外表面に出ている領域を、面積の大きい順に並べる。"""
         current = self.patch_pid.currentData()
-        self.patch_pid.blockSignals(True)
-        self.patch_pid.clear()
-        self.patch_pid.addItem(tr("No restriction"), None)
-        for row in self.window.session.surface_pid_choices():
-            self.patch_pid.addItem(
-                tr("PID {pid} ({cm2:.0f} cm²)", pid=row["pid"], cm2=row["area"] * 1e4), row["pid"]
-            )
-        # 既定はいちばん広い領域＝ふつう皮膚。切断面を拾わないための初期値
-        index = self.patch_pid.findData(current if current is not None else self._default_pid())
-        self.patch_pid.setCurrentIndex(max(index, 0))
-        self.patch_pid.blockSignals(False)
+        with QSignalBlocker(self.patch_pid):
+            self.patch_pid.clear()
+            self.patch_pid.addItem(tr("No restriction"), None)
+            for row in self.window.session.faces.surface_pid_choices():
+                self.patch_pid.addItem(
+                    tr("PID {pid} ({cm2:.0f} cm²)", pid=row["pid"], cm2=row["area"] * 1e4), row["pid"]
+                )
+            # 既定はいちばん広い領域＝ふつう皮膚。切断面を拾わないための初期値
+            index = self.patch_pid.findData(current if current is not None else self._default_pid())
+            self.patch_pid.setCurrentIndex(max(index, 0))
 
     def _default_pid(self):
-        return self.window.session.default_surface_pid()
+        return self.window.session.faces.default_surface_pid()
 
     def _reload_patches(self) -> None:
         """パッチ一覧を作り直す。面数と面積も出す。"""
@@ -615,7 +608,7 @@ class ElectrodePage(ScrollPage):
         for i, patch in enumerate(spec.patches):
             warn = False
             try:
-                info = session.patch_info(patch)
+                info = session.faces.patch_info(patch)
                 detail, warn = describe_selection(info)
             except Exception as exc:  # noqa: BLE001 - 表示だけなので握って理由を出す
                 detail = str(exc).splitlines()[0]
@@ -659,12 +652,16 @@ class ElectrodePage(ScrollPage):
                         "so switch back to the whole-body view before picking."
                     )
                 )
-            self.window.begin_patch_picking(
-                self._on_picked, self._on_hover, self._on_stroke_end
+            self.window.picking.begin(self._on_picked, self._on_hover, self._on_stroke_end)
+            self.window.log(
+                tr(
+                    "Click the body surface to make electrode faces "
+                    "(Shift + drag paints / Alt + drag erases / drag rotates)"
+                )
             )
             self.pick_button.setText(tr("Picking by clicking (press to stop)"))
         else:
-            self.window.end_patch_picking()
+            self.window.picking.end()
             self.pick_button.setText(tr("Pick by clicking"))
 
     def _brush(self) -> tuple[float, int | None]:
@@ -672,7 +669,7 @@ class ElectrodePage(ScrollPage):
         return self.brush_spin.value() * 1e-3, self.patch_pid.currentData()
 
     def _stamp_shape(self, axis=None) -> dict:
-        """クリックで置く電極の形（`Session.pick_patch` のキーワード引数。m と度）。
+        """クリックで置く電極の形（`ElectrodeFaces.pick_patch` のキーワード引数。m と度）。
 
         矩形の `axis` を省略すると、いまの画面の横方向を使う（「画面に対してまっすぐ」）。
         """
@@ -683,7 +680,7 @@ class ElectrodePage(ScrollPage):
             "width": 1e-3 * self.width_spin.value(),
             "height": 1e-3 * self.height_spin.value(),
             "corner_radius": 1e-3 * self.corner_spin.value(),
-            "axis": list(axis) if axis is not None else self.window.screen_right(),
+            "axis": list(axis) if axis is not None else self.window.view.screen_right(),
             "angle": self.angle_spin.value(),
         }
 
@@ -699,7 +696,7 @@ class ElectrodePage(ScrollPage):
         )
         try:
             # 面積は向きに依らない。軸はダミーでよい（カメラを見に行かない）
-            area = Session.nominal_area(**self._stamp_shape(axis=[1.0, 0.0, 0.0]))
+            area = ElectrodeFaces.nominal_area(**self._stamp_shape(axis=[1.0, 0.0, 0.0]))
             self.nominal_label.setText(format_area(area))
         except FacetSetFemError as exc:
             self.nominal_label.setText(str(exc).splitlines()[0])
@@ -714,6 +711,7 @@ class ElectrodePage(ScrollPage):
         if not valid:
             return
         patch = spec.patches[row]
+        # 欄を 1 つずつ書き換えるたびに `_on_shape_changed` を走らせず、最後に 1 度だけ呼ぶ
         widgets = (
             self.shape_combo,
             self.diameter_spin,
@@ -722,8 +720,7 @@ class ElectrodePage(ScrollPage):
             self.corner_spin,
             self.angle_spin,
         )
-        for w in widgets:
-            w.blockSignals(True)
+        blockers = [QSignalBlocker(w) for w in widgets]
         try:
             self.shape_combo.setCurrentIndex(self.shape_combo.findData(patch.shape))
             if patch.is_rect:
@@ -735,8 +732,8 @@ class ElectrodePage(ScrollPage):
             else:
                 self.diameter_spin.setValue(2e3 * patch.radius)
         finally:
-            for w in widgets:
-                w.blockSignals(False)
+            for blocker in blockers:
+                blocker.unblock()
         self._on_shape_changed()
 
     def _reshape_patch(self) -> None:
@@ -750,13 +747,13 @@ class ElectrodePage(ScrollPage):
         shape = self._stamp_shape(axis=old.axis if old.is_rect else None)
         with self.window.busy(tr("Reselecting the electrode faces"), wait_ms=REVEAL_DELAY_MS) as scope:
             try:
-                info = self.window.session.pick_patch(old.center, pid=old.pid, **shape)
+                info = self.window.session.faces.pick_patch(old.center, pid=old.pid, **shape)
             except Exception as exc:  # noqa: BLE001
                 self.window.show_error(exc)
                 return
             what = tr("Change the shape of patch {n} of electrode {name}", n=row + 1, name=self.name)
             self.window.checkpoint(what)
-            self.window.session.reshape_patch(self.name, row, **shape)
+            self.window.session.faces.reshape_patch(self.name, row, **shape)
             self._log_selection(what, info)
             self._after_patch_change(scope)
         self.patch_list.setCurrentRow(row)
@@ -781,7 +778,7 @@ class ElectrodePage(ScrollPage):
         if self.name is None:
             return
         session = self.window.session
-        if not session.is_on_the_model(point):
+        if not session.faces.is_on_the_model(point):
             # 背景をクリックした（ピッカーは遠くの点を返す）。
             # そのまま置くと見当違いの場所に電極ができるので何もしない
             self.window.log(tr("You clicked outside the model. Click on the body surface."))
@@ -801,7 +798,7 @@ class ElectrodePage(ScrollPage):
         # ドラッグ中は同じ名前で checkpoint を積むので、**1 ストロークが 1 手**になる
         self.window.checkpoint(label)
         try:
-            changed = session.paint_faces(self.name, point, radius, pid, erase)
+            changed = session.faces.paint_faces(self.name, point, radius, pid, erase)
         except Exception as exc:  # noqa: BLE001
             self.window.show_error(exc)
             return
@@ -816,20 +813,20 @@ class ElectrodePage(ScrollPage):
         shape = self._stamp_shape()
         with self.window.busy(tr("Selecting the electrode faces"), wait_ms=REVEAL_DELAY_MS) as scope:
             try:
-                preview = session.pick_patch(point, pid=pid, **shape)
+                preview = session.faces.pick_patch(point, pid=pid, **shape)
             except Exception as exc:  # noqa: BLE001
                 self.window.show_error(exc)
                 return
             what = tr("Add a patch to electrode {name}", name=self.name)
             self.window.checkpoint(what)
-            session.add_patch(self.name, point, pid=pid, **shape)
+            session.faces.add_patch(self.name, point, pid=pid, **shape)
             self._log_selection(what, preview)
             self._after_patch_change(scope)
 
     def _on_hover(self, point) -> None:
         """カーソルの下に、これから塗られる範囲を薄く出す（SPEC §6.2 の手順 3）。"""
         if self.name is None or point is None:
-            self.window.clear_paint_preview()
+            self.window.view.clear_paint_preview()
             self._hover_at = None
             return
         # 動くたびに作り直すと重いので、同じ面の上にいる間は作り直さない
@@ -837,7 +834,7 @@ class ElectrodePage(ScrollPage):
         radius, pid = self._brush()
         erase = self.erase_mode.isChecked()
         try:
-            info = session.pick_patch(point, 0.0, pid)
+            info = session.faces.pick_patch(point, 0.0, pid)
             seed = tuple(info["face_refs"][0]) if info["n_faces"] else None
         except Exception:  # noqa: BLE001 - 予告表示なので黙って諦める
             return
@@ -848,15 +845,15 @@ class ElectrodePage(ScrollPage):
         # 追加モードのクリックは電極の形を置く。削除モードのクリックは筆で消す
         try:
             if erase:
-                preview, outline = session.pick_patch(point, radius, pid), None
+                preview, outline = session.faces.pick_patch(point, radius, pid), None
             else:
-                preview = session.pick_patch(point, pid=pid, **self._stamp_shape())
-                outline = session.outline_polydata(preview)
+                preview = session.faces.pick_patch(point, pid=pid, **self._stamp_shape())
+                outline = session.faces.outline_polydata(preview)
         except Exception:  # noqa: BLE001
-            self.window.clear_paint_preview()
+            self.window.view.clear_paint_preview()
             return
-        self.window.show_paint_preview(
-            session.triangles_to_polydata(preview["triangles"]),
+        self.window.view.show_paint_preview(
+            triangles_polydata(session.mesh.points(), preview["triangles"]),
             erase=erase,
             outline=outline,
         )
@@ -866,7 +863,7 @@ class ElectrodePage(ScrollPage):
             return
         with self.window.busy(tr("Clearing hand edits"), wait_ms=REVEAL_DELAY_MS) as scope:
             self.window.checkpoint(tr("Clear hand edits of electrode {name}", name=self.name))
-            self.window.session.clear_hand_edits(self.name)
+            self.window.session.faces.clear_hand_edits(self.name)
             self._after_patch_change(scope)
 
     def _remove_patch(self) -> None:
@@ -875,7 +872,7 @@ class ElectrodePage(ScrollPage):
             return
         with self.window.busy(tr("Removing electrode faces"), wait_ms=REVEAL_DELAY_MS) as scope:
             self.window.checkpoint(tr("Remove a patch of electrode {name}", name=self.name))
-            self.window.session.remove_patch(self.name, row)
+            self.window.session.faces.remove_patch(self.name, row)
             self._after_patch_change(scope)
 
     def _on_stroke_end(self) -> None:
@@ -883,7 +880,7 @@ class ElectrodePage(ScrollPage):
         self._after_patch_change()
 
     def _after_patch_change(self, scope=None) -> None:
-        if self.window.is_painting:
+        if self.window.picking.is_painting:
             # **ストロークの最中は強調表示だけ。** 面積の集計は 1 回 0.07 秒あり、
             # マウスが動くたびに回すと筆が付いてこない（実測 4.5 コマ/秒）。
             # 離した時点でまとめて作り直す
@@ -1251,14 +1248,14 @@ class ResultPage(ScrollPage):
         self._apply_size_defaults()
         previous = self.field.currentData()
         self.field.clear()
-        for f in session.available_fields():
+        for f in session.scene.available_fields():
             self.field.addItem(tr(f.label), f.key)
         if previous is not None:
             index = self.field.findData(previous)
             if index >= 0:
                 self.field.setCurrentIndex(index)
         self.summary.setPlainText(
-            session.result_summary() if session.study is not None else ""
+            result_summary(session) if session.study is not None else ""
         )
         self._loading = False
         self._update_shape_button()
@@ -1377,7 +1374,7 @@ class ResultPage(ScrollPage):
 
     def update_part_controls(self) -> None:
         """領域の見せ方を変えたとき。色の範囲の切り替えは、隠した・透かした領域があるときだけ効く。"""
-        customised = self.window.session.mesh is not None and self.window.session.regions_customised()
+        customised = self.window.session.mesh is not None and self.window.session.scene.regions_customised()
         self.fit_range.setEnabled(customised)
         self.fit_range.setToolTip(
             tr(
@@ -1394,9 +1391,9 @@ class ResultPage(ScrollPage):
         if self._loading:
             return
         if mode in ("slice", "clip"):
-            self.window.view_section(mode, self.slice_normal.currentText())
+            self.window.view.view_section(mode, self.slice_normal.currentText())
         else:
-            self.window.leave_section()
+            self.window.view.leave_section()
 
     def _forget_saved_view(self, *_args) -> None:
         if self._loading:

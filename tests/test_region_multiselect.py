@@ -31,7 +31,7 @@ def window(main_window, sample_bdf):
 
 
 def _item(window, kind, key=None):
-    from facetsetfem.gui.main_window import ROLE_KEY, ROLE_KIND
+    from facetsetfem.gui.model_tree import ROLE_KEY, ROLE_KIND
 
     it = window.tree.findItems("", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)
     for item in it:

@@ -443,7 +443,7 @@ def test_gui_state_shows_a_hex_mesh(tmp_path):
     path.write_text(slab_deck("hex"), encoding="utf-8")
     state = Session()
     state.open_mesh(path, length_unit="mm")
-    grid = state.grid()
+    grid = state.scene.grid()
     assert grid.n_cells == state.mesh.n_solid_elements
     assert "PID" in grid.cell_data
 

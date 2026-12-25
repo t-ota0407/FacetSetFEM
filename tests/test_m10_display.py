@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from facetsetfem.gui.state import DEFAULT_RESULT_FIELD, SHAPE_FIELD, Session
+from facetsetfem.gui.fields import DEFAULT_RESULT_FIELD, SHAPE_FIELD
+from facetsetfem.gui.state import Session
 
 SIGMA = {1: 0.10, 2: 0.04, 3: 0.35}
 
@@ -25,7 +26,7 @@ def session(sample_bdf) -> Session:
 
 def test_the_first_field_is_the_neutral_one(session):
     """既定は色分けなし。PID での塗り分けは選べるが既定ではない。"""
-    fields = [f.key for f in session.available_fields()]
+    fields = [f.key for f in session.scene.available_fields()]
     assert fields[0] == SHAPE_FIELD
     assert "PID" in fields  # 選べはする（領域の確認に使うことがある）
 
@@ -36,8 +37,8 @@ def test_the_display_surface_is_light_and_has_normals(session):
     法線が無いと（環境によっては）陰影が付かず、どんな形も**のっぺりした
     影絵**になる。体積メッシュをそのまま渡すのも遅すぎる（SPEC §6.3）。
     """
-    surface = session.display_surface(SHAPE_FIELD)
-    grid = session.grid()
+    surface = session.scene.display_surface(SHAPE_FIELD)
+    grid = session.scene.grid()
     assert surface.n_cells < grid.n_cells, "外表面のほうが軽いはず"
     assert surface.n_cells == 944
     assert "Normals" in surface.point_data
@@ -51,7 +52,7 @@ def test_the_result_is_coloured_by_value(session):
     session.add_electrode("E2", role="cathode", current=2.0e-3, shell_pids=[201])
     session.solve()
 
-    surface = session.display_surface(DEFAULT_RESULT_FIELD)
+    surface = session.scene.display_surface(DEFAULT_RESULT_FIELD)
     assert DEFAULT_RESULT_FIELD in surface.cell_data
     # 面には「その面を持つ要素の値」が乗る
     values = surface.cell_data[DEFAULT_RESULT_FIELD]
@@ -62,21 +63,21 @@ def test_the_result_is_coloured_by_value(session):
 
     # 色の範囲は**モデル全体**で決める。外表面だけ・断面だけで決めると、
     # 同じ色が場所によって違う値を指すことになる
-    lo, hi = session.field_range(DEFAULT_RESULT_FIELD)
+    lo, hi = session.scene.field_range(DEFAULT_RESULT_FIELD)
     assert lo == pytest.approx(session.solution.j_magnitude.min())
     assert hi == pytest.approx(session.solution.j_magnitude.max())
-    assert session.field_range(SHAPE_FIELD) is None
+    assert session.scene.field_range(SHAPE_FIELD) is None
 
     # 節点値も貼れる
-    nodal = session.display_surface("phi [V]")
+    nodal = session.scene.display_surface("phi [V]")
     assert "phi [V]" in nodal.point_data
 
 
 def test_a_region_on_the_surface_is_highlighted_from_the_surface(session):
     """体表面に出ている領域は、外表面から切り出す（速いし表示と揃う）。"""
-    skin = session.region_polydata(3)
+    skin = session.scene.region_polydata(3)
     assert skin.n_cells > 0
-    assert skin.n_cells < session.display_surface(SHAPE_FIELD).n_cells
+    assert skin.n_cells < session.scene.display_surface(SHAPE_FIELD).n_cells
 
 
 # --- GUI ---------------------------------------------------------------------

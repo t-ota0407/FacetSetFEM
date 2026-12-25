@@ -11,10 +11,13 @@ Qt 側のテストを自動的にスキップする。
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import facetsetfem
-from facetsetfem.gui.state import DISPLAY_FIELDS, Session
+from facetsetfem.gui.fields import DISPLAY_FIELDS
+from facetsetfem.gui.state import Session
+from facetsetfem.gui.summary import mesh_summary, region_stats_rows, result_summary
 
 SIGMA = {1: 0.10, 2: 0.04, 3: 0.35}
 NAMES = {1: "skin", 2: "fat", 3: "muscle"}
@@ -37,7 +40,7 @@ def session(sample_bdf) -> Session:
 
 def test_session_walks_through_the_workflow(session):
     # 手順 1: 読み込みレポート（単位の確認表示を含む。SPEC §3.2）
-    summary = session.mesh_summary()
+    summary = mesh_summary(session)
     assert "60 mm x 40 mm x 20 mm" in summary
     assert "0.06 m x 0.04 m x 0.02 m" in summary
 
@@ -57,12 +60,12 @@ def test_session_walks_through_the_workflow(session):
     assert result.iterations > 0
 
     # 手順 6: 結果の表示
-    grid = session.grid()
+    grid = session.scene.grid()
     assert "phi [V]" in grid.point_data
     assert "|J| [A/m2]" in grid.cell_data
     assert grid.point_data["phi [V]"] == pytest.approx(result.potential)
-    assert [f.key for f in session.available_fields()] == [f.key for f in DISPLAY_FIELDS]
-    assert "等価抵抗" in session.result_summary()
+    assert [f.key for f in session.scene.available_fields()] == [f.key for f in DISPLAY_FIELDS]
+    assert "等価抵抗" in result_summary(session)
 
 
 def test_missing_conductivity_is_caught_before_solving(sample_bdf):
@@ -109,11 +112,11 @@ def test_region_stats_table_volume_is_in_the_unit_of_its_heading(session):
     以前は見出しが mm³ なのに値は m³ × 1e6（＝ cm³）で、1000 倍ずれていた。
     サンプルモデルは 60 mm × 40 mm × 20 mm = 48 cm³。
     """
-    from facetsetfem.gui.state import REGION_STATS_COLUMNS
+    from facetsetfem.gui.summary import REGION_STATS_COLUMNS
 
     session.solve()
     column = REGION_STATS_COLUMNS.index("Volume [cm³]")
-    total = sum(float(row[column]) for row in session.region_stats_rows())
+    total = sum(float(row[column]) for row in region_stats_rows(session))
     assert total == pytest.approx(48.0, rel=1e-3)
 
 
@@ -144,36 +147,33 @@ def test_the_whole_view_after_solving_does_not_build_the_volume_grid(session):
     要るのは配列だけで、大規模モデルでは体積メッシュの組み立てのほうが重い
     （以前は配列を読むためだけに組み立てていた）。
     """
-    import numpy as np
-
     result = session.solve()
-    poly = session.display_surface("|J| [A/m2]")
-    assert session._grid is None
+    poly = session.scene.display_surface("|J| [A/m2]")
+    assert session.scene._grid is None
     owners = poly.cell_data["__owner"]
     assert np.array_equal(poly.cell_data["|J| [A/m2]"], result.j_magnitude[owners])
-    assert session.field_range("|J| [A/m2]") == (
+    assert session.scene.field_range("|J| [A/m2]") == (
         float(result.j_magnitude.min()),
         float(result.j_magnitude.max()),
     )
-    assert session._grid is None
+    assert session.scene._grid is None
 
 
 def test_region_and_electrode_geometry_for_display(session):
     # 領域ハイライト
-    region = session.region_grid(3)
+    grid = session.scene.grid()
+    region = grid.extract_cells(np.flatnonzero(grid.cell_data["PID"] == 3))
     assert region.n_cells == 2304
     # 電極面
-    assert session.electrode_polydata("E1").n_cells == 24
-    assert session.electrode_polydata("E2").n_cells == 24
-    # 電極候補面すべて
-    assert session.shell_polydata().n_cells == 48
+    assert session.faces.polydata("E1").n_cells == 24
+    assert session.faces.polydata("E2").n_cells == 24
     # 外表面（SPEC §6.3 の軽量データ）
-    assert session.surface_polydata().n_cells == 944
+    assert session.scene.surface_polydata().n_cells == 944
 
 
 def test_slice_of_the_result(session):
     session.solve()
-    grid = session.grid()
+    grid = session.scene.grid()
     cut = grid.slice(normal="x", origin=grid.center)
     assert cut.n_cells > 0
     assert "phi [V]" in cut.point_data
@@ -288,7 +288,7 @@ def test_opening_a_mesh_with_the_unit_dialog_reads_the_file_once(main_window, sa
     main_window.open_mesh_asking_unit(sample_bdf)
     assert reads == ["m"]
     assert main_window.session.mesh.length_unit == "mm"
-    assert "60 mm x 40 mm x 20 mm" in main_window.session.mesh_summary()
+    assert "60 mm x 40 mm x 20 mm" in mesh_summary(main_window.session)
 
 
 def test_renaming_an_electrode_to_an_existing_name_is_refused(window, monkeypatch):
@@ -358,7 +358,7 @@ def test_view_and_screenshot(window, tmp_path):
         window.page_result.mode.setCurrentIndex(index)
         window.refresh_view()
     # 断面・クリップの切り口は Rust 側で作る。体積メッシュは組み立てない（SPEC §6.3）
-    assert window.session._grid is None
+    assert window.session.scene._grid is None
     png = tmp_path / "view.png"
     window.screenshot(png)
     assert png.exists() and png.stat().st_size > 0

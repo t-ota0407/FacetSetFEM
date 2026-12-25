@@ -13,6 +13,7 @@ import pytest
 
 import facetsetfem
 from facetsetfem.gui.state import Session
+from facetsetfem.gui.summary import mesh_summary
 
 SIGMA = {1: 0.10, 2: 0.04, 3: 0.35}
 CURRENT = 2.0e-3
@@ -137,7 +138,7 @@ def test_the_session_swaps_the_mesh_with_the_element_order(sample_bdf):
     assert s.solution is None
     assert s.mesh_serial == serial
     assert not s.sync_element_order()  # もう揃っている
-    assert "2（ファイルの 1 次のメッシュを 2 次に上げたもの）" in s.mesh_summary()
+    assert "2（ファイルの 1 次のメッシュを 2 次に上げたもの）" in mesh_summary(s)
 
     solution = s.solve()
     assert solution.residual < 1e-9
@@ -180,10 +181,10 @@ def test_display_helpers_work_on_second_order_meshes(sample_bdf):
     s.sync_element_order()
     s.solve()
 
-    surface = s.surface_polydata()
+    surface = s.scene.surface_polydata()
     assert surface.n_cells == len(s.mesh.surface_triangles())
     # 稜線は元の要素の辺（頂点と中点を結ぶ線）だけ。分割の線（中点どうし）は描かない
-    lines = s.element_edges(surface)
+    lines = s.scene.element_edges(surface)
     assert lines is not None and lines.n_cells > 0
     mask = s.mesh.corner_node_mask()
     segments = lines.lines.reshape(-1, 3)[:, 1:]
@@ -192,26 +193,26 @@ def test_display_helpers_work_on_second_order_meshes(sample_bdf):
     assert lines.n_cells == 3 * surface.n_cells // 4 * 2 // 2
 
     # 表示中の領域に色の範囲を合わせる（2 次要素の VTK の型番号 24 を読む）
-    full = s.field_range("phi [V]")
-    some = s.field_range("phi [V]", [1])
+    full = s.scene.field_range("phi [V]")
+    some = s.scene.field_range("phi [V]", [1])
     assert some is not None and full is not None
     assert full[0] <= some[0] <= some[1] <= full[1]
 
     # 1 次要素のメッシュでは稜線を足さない（VTK の show_edges に任せる）
     s.study.element_order = 1
     s.sync_element_order()
-    assert s.element_edges(s.surface_polydata()) is None
+    assert s.scene.element_edges(s.scene.surface_polydata()) is None
 
 
 def test_picked_electrode_faces_are_split_like_the_surface(sample_bdf):
     s = Session()
     s.open_mesh(sample_bdf, "mm")
-    lo, hi = s.model_box()
+    lo, hi = s.scene.model_box()
     centre = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2]]
-    linear = s.pick_patch(centre, radius=0.004)
+    linear = s.faces.pick_patch(centre, radius=0.004)
     s.study.element_order = 2
     s.sync_element_order()
-    quadratic = s.pick_patch(centre, radius=0.004)
+    quadratic = s.faces.pick_patch(centre, radius=0.004)
     # 選ばれる面は同じ（面番号・面積）。強調表示の三角形は 4 倍
     assert quadratic["n_faces"] == linear["n_faces"]
     assert quadratic["area"] == pytest.approx(linear["area"], rel=1e-12)

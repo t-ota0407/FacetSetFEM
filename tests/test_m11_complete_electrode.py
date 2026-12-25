@@ -12,7 +12,9 @@ import numpy as np
 import pytest
 
 import facetsetfem
-from facetsetfem.gui.state import FIELD_ARRAYS, Session, field_by_key
+from facetsetfem.gui.fields import FIELD_ARRAYS, field_by_key
+from facetsetfem.gui.state import Session
+from facetsetfem.gui.summary import result_summary
 
 from conftest import SLAB_AREA, SLAB_LAYERS
 
@@ -257,7 +259,7 @@ def test_the_session_names_a_contact_impedance_change(sample_bdf, slab_sigma):
     assert session.changes_since_solve() == []
     session.electrode("E1").contact_impedance = 2 * Z
     assert session.changes_since_solve() == ["電極 E1 の接触インピーダンス"]
-    summary = session.result_summary()
+    summary = result_summary(session)
     assert "完全電極モデル" in summary
     assert "接触面での消費電力" in summary
     # 皮膚へ流れ込む電流密度を 3D ビューに出せる

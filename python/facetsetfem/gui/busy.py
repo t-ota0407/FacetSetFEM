@@ -16,7 +16,7 @@
    こちらは区切りごとに `step()` を呼び、そこで表示を進める::
 
        with window.busy("表示を作成しています") as scope:
-           grid = session.grid()
+           grid = session.scene.grid()
            scope.step("描画しています")
            plotter.render()
 

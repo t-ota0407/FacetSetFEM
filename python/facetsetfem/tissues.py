@@ -48,8 +48,7 @@ from typing import Any
 
 import yaml
 
-from ._core import FacetSetFemError
-from .i18n import N_, error_text, tr
+from .i18n import N_, make_error, tr
 
 __all__ = [
     "Tissue",
@@ -132,15 +131,13 @@ def tissue(name: str, library: dict[str, Tissue] | None = None) -> Tissue:
         return table[key]
     # 打ち間違いを拾うために、前方一致するものを候補として出す
     close = [n for n in sorted(table) if n.startswith(key[:3])] or sorted(table)
-    raise FacetSetFemError(
-        error_text(
-            tr("Unknown tissue name: {name}", name=repr(name)),
-            tr("tissue presets"),
-            tr(
-                "Choose from {names} and so on, or read your own table with facetsetfem.load_library()",
-                names=", ".join(close[:10]),
-            ),
-        )
+    raise make_error(
+        tr("Unknown tissue name: {name}", name=repr(name)),
+        tr("tissue presets"),
+        tr(
+            "Choose from {names} and so on, or read your own table with facetsetfem.load_library()",
+            names=", ".join(close[:10]),
+        ),
     )
 
 
@@ -154,30 +151,24 @@ def load_library(path: str | Path) -> dict[str, Tissue]:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise FacetSetFemError(
-            error_text(
-                tr("Cannot open the tissue table: {error}", error=exc),
-                str(path),
-                tr("Check that the path is right and that the file is readable"),
-            )
+        raise make_error(
+            tr("Cannot open the tissue table: {error}", error=exc),
+            str(path),
+            tr("Check that the path is right and that the file is readable"),
         ) from exc
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise FacetSetFemError(
-            error_text(
-                tr("Cannot read the tissue table as YAML: {error}", error=exc),
-                str(path),
-                tr("Check the indentation and quotes"),
-            )
+        raise make_error(
+            tr("Cannot read the tissue table as YAML: {error}", error=exc),
+            str(path),
+            tr("Check the indentation and quotes"),
         ) from exc
     if not isinstance(data, dict):
-        raise FacetSetFemError(
-            error_text(
-                tr("The tissue table is not a mapping"),
-                str(path),
-                tr('Write entries as "tissue_name: {sigma: value}"'),
-            )
+        raise make_error(
+            tr("The tissue table is not a mapping"),
+            str(path),
+            tr('Write entries as "tissue_name: {sigma: value}"'),
         )
 
     out: dict[str, Tissue] = {}
@@ -186,30 +177,24 @@ def load_library(path: str | Path) -> dict[str, Tissue]:
         if isinstance(entry, (int, float)):
             entry = {"sigma": float(entry)}
         if not isinstance(entry, dict) or "sigma" not in entry:
-            raise FacetSetFemError(
-                error_text(
-                    tr("sigma is missing"),
-                    where,
-                    tr('Write it like "{name}: {{sigma: 0.35}}"', name=name),
-                )
+            raise make_error(
+                tr("sigma is missing"),
+                where,
+                tr('Write it like "{name}: {{sigma: 0.35}}"', name=name),
             )
         try:
             sigma = float(entry["sigma"])
         except (TypeError, ValueError) as exc:
-            raise FacetSetFemError(
-                error_text(
-                    tr("sigma is not a number: {value}", value=repr(entry["sigma"])),
-                    where,
-                    tr("Write the value in S/m as a number"),
-                )
+            raise make_error(
+                tr("sigma is not a number: {value}", value=repr(entry["sigma"])),
+                where,
+                tr("Write the value in S/m as a number"),
             ) from exc
         if not sigma > 0.0:
-            raise FacetSetFemError(
-                error_text(
-                    tr("sigma is not positive: {value}", value=sigma),
-                    where,
-                    tr("The conductivity must be positive (SPEC §2.1)"),
-                )
+            raise make_error(
+                tr("sigma is not positive: {value}", value=sigma),
+                where,
+                tr("The conductivity must be positive (SPEC §2.1)"),
             )
         key = str(name).strip().lower().replace(" ", "_").replace("-", "_")
         out[key] = Tissue(

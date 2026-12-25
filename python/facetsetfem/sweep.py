@@ -60,14 +60,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ._core import FacetSetFemError, Mesh, SolverCancelled
-from .i18n import error_text, tr
+from .i18n import make_error, tr
 from .study import COMPLETE, Study
 
 __all__ = ["SweepTable", "sweep"]
-
-
-def _error(what: str, where_: str, hint: str) -> FacetSetFemError:
-    return FacetSetFemError(error_text(what, where_, hint))
 
 
 @dataclass
@@ -127,7 +123,7 @@ def sweep(
     `cancelled()` が真を返すと、解いている途中でも打ち切って `SolverCancelled` を投げる。
     """
     if not parameters:
-        raise _error(
+        raise make_error(
             tr("No parameters to vary were given"),
             "sweep()",
             tr('Pass something like {example}', example='{"sigma.3": [0.30, 0.35]}'),
@@ -136,7 +132,7 @@ def sweep(
     values = [list(parameters[n]) for n in names]
     for name, vs in zip(names, values):
         if not vs:
-            raise _error(
+            raise make_error(
                 tr("Parameter {name} has no values", name=name),
                 "sweep()",
                 tr("List at least one value"),
@@ -146,7 +142,7 @@ def sweep(
     else:
         lengths = {len(v) for v in values}
         if len(lengths) != 1:
-            raise _error(
+            raise make_error(
                 tr(
                     "With product=False every parameter must have the same number of values: {counts}",
                     counts=", ".join(
@@ -179,7 +175,7 @@ def sweep(
             raise  # 利用者が止めた。解けなかったケースとして数えない
         except FacetSetFemError as exc:
             if not keep_going:
-                raise _error(
+                raise make_error(
                     tr("Case {i}/{total} could not be solved: {error}", i=index + 1, total=total, error=exc),
                     ", ".join(f"{k}={v}" for k, v in assignment.items()),
                     tr("With keep_going=True the remaining cases keep running"),
@@ -203,8 +199,7 @@ def _summarise(solution: Any) -> dict[str, Any]:
     列名は ASCII で単位付き（SPEC §5.5 の CSV の取り決めに合わせる）。
     """
     conservation = solution.conservation
-    # 配列は取り出すたびに複製されるので 1 度だけ受け取り、numpy で集計する
-    # （Python の組み込み max は 1 要素ずつ回るので、大規模モデルで遅い）
+    # numpy で集計する（Python の組み込み max は 1 要素ずつ回るので、大規模モデルで遅い）
     potential = solution.potential
     electrodes = solution.electrodes
     return {
@@ -235,7 +230,7 @@ def _apply(study: Study, name: str, value: Any) -> None:
 
     if parts[0] == "sigma":
         if len(parts) != 2:
-            raise _error(
+            raise make_error(
                 tr("A conductivity is given as sigma.<PID> or sigma.<region name>: {name}", name=name),
                 where,
                 tr("For example sigma.3 or sigma.muscle"),
@@ -254,7 +249,7 @@ def _apply(study: Study, name: str, value: Any) -> None:
 
     if parts[0] == "electrode":
         if len(parts) != 3:
-            raise _error(
+            raise make_error(
                 tr("An electrode is given as electrode.<name>.<item>: {name}", name=name),
                 where,
                 tr("For example electrode.E1.current"),
@@ -265,7 +260,7 @@ def _apply(study: Study, name: str, value: Any) -> None:
     if parts[0] == "solver":
         if len(parts) != 2 or not hasattr(study.solver, parts[1]):
             known = ", ".join(sorted(vars(study.solver)))
-            raise _error(
+            raise make_error(
                 tr("No such solver item: {name}", name=name),
                 where,
                 tr("Available: {known}", known=known),
@@ -274,7 +269,7 @@ def _apply(study: Study, name: str, value: Any) -> None:
         setattr(study.solver, parts[1], type(current)(value))
         return
 
-    raise _error(
+    raise make_error(
         tr("Don't know how to vary the parameter: {name}", name=name),
         where,
         tr(
@@ -294,7 +289,7 @@ def _set_sigma(study: Study, key: str, value: float, where: str) -> None:
         known = ", ".join(
             f"{m.pid}" + (tr(" ({name})", name=m.name) if m.name else "") for m in study.materials
         )
-        raise _error(
+        raise make_error(
             tr("No such region: {key}", key=key),
             where,
             tr("The regions in this case are {known}", known=known),
@@ -311,7 +306,7 @@ def _set_electrode(study: Study, name: str, field_: str, value: Any, where: str)
     )
     if not matched:
         known = ", ".join(e.name for e in study.electrodes)
-        raise _error(
+        raise make_error(
             tr("No such electrode: {name}", name=name),
             where,
             tr("The electrodes in this case are {known}", known=known),
@@ -332,7 +327,7 @@ def _set_electrode(study: Study, name: str, field_: str, value: Any, where: str)
         elif field_ == "distribution":
             e.distribution = str(value)
             if e.is_complete and e.contact_impedance is None:
-                raise _error(
+                raise make_error(
                     tr("Electrode {name} has no contact impedance", name=e.name),
                     where,
                     tr(
@@ -342,7 +337,7 @@ def _set_electrode(study: Study, name: str, field_: str, value: Any, where: str)
                     ),
                 )
         else:
-            raise _error(
+            raise make_error(
                 tr("No such electrode item: {item}", item=field_),
                 where,
                 tr(

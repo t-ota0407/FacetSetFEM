@@ -36,34 +36,34 @@ def test_the_outer_surface_lists_the_regions_it_exposes(session):
     首の切断面のように「外表面だが体表面ではない」面を避けるために、
     GUI はこの一覧から絞り込み先を選ばせる。
     """
-    rows = session.surface_pid_choices()
+    rows = session.faces.surface_pid_choices()
     assert [r["pid"] for r in rows] == [3, 1, 2]  # 面積の大きい順
     assert rows[0]["area"] > rows[-1]["area"]
     assert sum(r["n_faces"] for r in rows) == 944  # 外表面の三角形の総数
     # スラブでは、いちばん広い筋肉（側面と下面）も外表面の 6 割に届かない。
     # 皮膚とはみなせないので絞り込まない（上面の皮膚をクリックできなくなるため）
-    assert session.default_surface_pid() is None
+    assert session.faces.default_surface_pid() is None
 
 
 def test_the_default_filter_is_the_region_covering_most_of_the_surface(session, monkeypatch):
     """人体モデルのように 1 つの領域（皮膚）が外表面の大半を占めるなら、それで絞り込む。"""
     rows = [{"pid": 51, "area": 0.16, "n_faces": 1}, {"pid": 62, "area": 0.022, "n_faces": 1},
             {"pid": 53, "area": 0.010, "n_faces": 1}]  # 頭部モデルの内訳（SPEC §11.1）
-    monkeypatch.setattr(session, "surface_pid_choices", lambda: rows)
-    assert session.default_surface_pid() == 51
+    monkeypatch.setattr(session.faces, "surface_pid_choices", lambda: rows)
+    assert session.faces.default_surface_pid() == 51
 
 
 def test_a_click_selects_a_connected_patch(session):
     """クリック点の周りの面が、体表面伝いに広がって選ばれること。"""
     click = (0.030, 0.020, 0.020)  # 上面の中央 [m]
-    small = session.pick_patch(click, 0.005)
-    large = session.pick_patch(click, 0.015)
+    small = session.faces.pick_patch(click, 0.005)
+    large = session.faces.pick_patch(click, 0.015)
     assert 0 < small["n_faces"] < large["n_faces"]
     assert small["area"] < large["area"]
     # 強調表示用の三角形が面数と対応している（四角形面は 2 枚に割れる）
     assert len(small["triangles"]) >= small["n_faces"]
     # 半径ゼロでもクリックした面は必ず 1 枚選ばれる
-    assert session.pick_patch(click, 0.0)["n_faces"] == 1
+    assert session.faces.pick_patch(click, 0.0)["n_faces"] == 1
 
 
 def test_the_patch_area_shown_in_the_gui_is_what_the_solver_uses(session):
@@ -72,12 +72,12 @@ def test_the_patch_area_shown_in_the_gui_is_what_the_solver_uses(session):
     ここがずれると「25 cm² のつもりで置いた電極が実は違う面積だった」ことになり、
     電流密度の評価が静かに狂う。
     """
-    top = session.pick_patch((0.030, 0.020, 0.020), 0.012)
-    bottom = session.pick_patch((0.030, 0.020, 0.000), 0.012)
+    top = session.faces.pick_patch((0.030, 0.020, 0.020), 0.012)
+    bottom = session.faces.pick_patch((0.030, 0.020, 0.000), 0.012)
     session.add_electrode("E1", role="anode", current=CURRENT)
     session.add_electrode("E2", role="cathode", current=CURRENT)
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.012)
-    session.add_patch("E2", (0.030, 0.020, 0.000), 0.012)
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.012)
+    session.faces.add_patch("E2", (0.030, 0.020, 0.000), 0.012)
 
     info = {e["name"]: e for e in session.electrode_info()}
     assert info["E1"]["area"] == pytest.approx(top["area"], rel=0, abs=0)
@@ -114,9 +114,9 @@ def test_a_model_without_shells_can_be_solved(session, tmp_path, make_sample_mes
 def test_patches_survive_a_case_file_round_trip(session, tmp_path):
     """ケースファイルに残るのは面の一覧ではなく中心と半径（人が読める形）。"""
     session.add_electrode("E1", role="anode", current=CURRENT)
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.012, pid=1)  # 上面は皮膚
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.012, pid=1)  # 上面は皮膚
     session.add_electrode("E2", role="cathode", current=CURRENT)
-    session.add_patch("E2", (0.030, 0.020, 0.000), 0.012)
+    session.faces.add_patch("E2", (0.030, 0.020, 0.000), 0.012)
 
     path = tmp_path / "case.yaml"
     session.save_case(path)
@@ -137,7 +137,7 @@ def test_patches_survive_a_case_file_round_trip(session, tmp_path):
 def test_a_bad_patch_says_what_to_fix(session):
     """存在しない領域に絞り込んだら、理由と直し方が分かること（設計原則 6）。"""
     session.add_electrode("E1", role="anode", current=CURRENT)
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.012, pid=999)
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.012, pid=999)
     session.add_electrode("E2", role="cathode", current=CURRENT, shell_pids=[201])
     with pytest.raises(facetsetfem.FacetSetFemError) as excinfo:
         session.validate()
@@ -176,7 +176,7 @@ def test_an_electrode_painted_only_by_brush_shows_its_area(window):
 
     以前は「面が選択されていません」と表示していた（パッチ・シェルの有無しか見ていなかった）。
     """
-    window.session.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
+    window.session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
     spec = window.session.electrode("E1")
     assert spec.added_faces and not spec.patches
 
@@ -205,7 +205,7 @@ def test_clicking_the_view_adds_a_patch(window):
     # 電極の要約も更新される
     assert "面" in page.summary.text()
     # 3D ビューの強調表示に入っている
-    assert window.session.electrode_polydata("E1").n_cells > 0
+    assert window.session.faces.polydata("E1").n_cells > 0
 
 
 def test_the_pid_filter_offers_the_exposed_regions(window):
@@ -233,9 +233,9 @@ def test_picking_mode_can_be_turned_on_and_off(window):
     page = window.page_electrode
     page.bind("E1")
     page.pick_button.setChecked(True)
-    assert window._pick_callback is not None
+    assert window.picking.is_active
     page.pick_button.setChecked(False)
-    assert window._pick_callback is None
+    assert not window.picking.is_active
 
 
 def test_faces_can_be_painted_and_erased_one_by_one(session):
@@ -245,25 +245,25 @@ def test_faces_can_be_painted_and_erased_one_by_one(session):
     """
     session.add_electrode("E1", role="anode", current=CURRENT)
     click = (0.030, 0.020, 0.020)
-    session.add_patch("E1", click, 0.008)
-    base = session.electrode_faces("E1")["n_faces"]
+    session.faces.add_patch("E1", click, 0.008)
+    base = session.faces.resolve("E1")["n_faces"]
 
     # 1 枚だけ足す
-    added = session.paint_faces("E1", (0.010, 0.010, 0.020), 0.0, None, erase=False)
+    added = session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.0, None, erase=False)
     assert added == 1
-    assert session.electrode_faces("E1")["n_faces"] == base + 1
+    assert session.faces.resolve("E1")["n_faces"] == base + 1
     assert len(session.electrode("E1").added_faces) == 1
 
     # 同じ 1 枚を外すと、足した記録は消えて外した記録が残る（両方に載らない）
-    session.paint_faces("E1", (0.010, 0.010, 0.020), 0.0, None, erase=True)
+    session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.0, None, erase=True)
     spec = session.electrode("E1")
     assert spec.added_faces == []
     assert len(spec.removed_faces) == 1
-    assert session.electrode_faces("E1")["n_faces"] == base
+    assert session.faces.resolve("E1")["n_faces"] == base
 
     # パッチの中の 1 枚を外すと減る
-    session.paint_faces("E1", click, 0.0, None, erase=True)
-    assert session.electrode_faces("E1")["n_faces"] == base - 1
+    session.faces.paint_faces("E1", click, 0.0, None, erase=True)
+    assert session.faces.resolve("E1")["n_faces"] == base - 1
 
 
 def test_hand_edits_survive_a_case_file_round_trip(session, tmp_path):
@@ -272,11 +272,11 @@ def test_hand_edits_survive_a_case_file_round_trip(session, tmp_path):
     解決後の面を全部書くと 1 電極で 6〜12 KB になり、YAML が読めなくなる。
     """
     session.add_electrode("E1", role="anode", current=CURRENT)
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
-    session.paint_faces("E1", (0.010, 0.010, 0.020), 0.002, None, erase=False)
-    session.paint_faces("E1", (0.030, 0.020, 0.020), 0.0, None, erase=True)
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
+    session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.002, None, erase=False)
+    session.faces.paint_faces("E1", (0.030, 0.020, 0.020), 0.0, None, erase=True)
     session.add_electrode("E2", role="cathode", current=CURRENT, shell_pids=[201])
-    before = session.electrode_faces("E1")
+    before = session.faces.resolve("E1")
 
     path = tmp_path / "case.yaml"
     session.save_case(path)
@@ -285,7 +285,7 @@ def test_hand_edits_survive_a_case_file_round_trip(session, tmp_path):
 
     reopened = Session()
     reopened.open_case(path)
-    after = reopened.electrode_faces("E1")
+    after = reopened.faces.resolve("E1")
     assert after["n_faces"] == before["n_faces"]
     assert after["area"] == before["area"]
     # 面番号は 1 始まりで書かれている（エラーメッセージと同じ数え方）
@@ -296,11 +296,11 @@ def test_what_the_panel_shows_is_what_the_solver_uses(session):
     """手直しを入れても、表示とソルバの面積が一致すること。"""
     session.add_electrode("E1", role="anode", current=CURRENT)
     session.add_electrode("E2", role="cathode", current=CURRENT, shell_pids=[201])
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
-    session.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
-    session.paint_faces("E1", (0.030, 0.020, 0.020), 0.0, None, erase=True)
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
+    session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
+    session.faces.paint_faces("E1", (0.030, 0.020, 0.020), 0.0, None, erase=True)
 
-    shown = session.electrode_faces("E1")
+    shown = session.faces.resolve("E1")
     used = session.electrode_info("E1")[0]
     assert shown["n_faces"] == used["n_faces"]
     assert shown["area"] == used["area"]
@@ -308,12 +308,12 @@ def test_what_the_panel_shows_is_what_the_solver_uses(session):
 
 def test_clearing_hand_edits_goes_back_to_the_patch(session):
     session.add_electrode("E1", role="anode", current=CURRENT)
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
-    base = session.electrode_faces("E1")["n_faces"]
-    session.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
-    assert session.electrode_faces("E1")["n_faces"] > base
-    session.clear_hand_edits("E1")
-    assert session.electrode_faces("E1")["n_faces"] == base
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.008)
+    base = session.faces.resolve("E1")["n_faces"]
+    session.faces.paint_faces("E1", (0.010, 0.010, 0.020), 0.003, None, erase=False)
+    assert session.faces.resolve("E1")["n_faces"] > base
+    session.faces.clear_hand_edits("E1")
+    assert session.faces.resolve("E1")["n_faces"] == base
 
 
 def test_a_click_off_the_model_is_ignored(session):
@@ -322,16 +322,16 @@ def test_a_click_off_the_model_is_ignored(session):
     そのまま置くと「いちばん近い面」が選ばれて、**まるで見当違いの場所に
     電極ができる**。3D ビューの外れをクリックするのは日常的に起きる。
     """
-    assert session.is_on_the_model((0.030, 0.020, 0.020))       # モデルの上
-    assert session.is_on_the_model((0.030, 0.020, 0.0205))      # すぐ外側は許す
-    assert not session.is_on_the_model((0.030, 0.020, 5.0))     # 遠い背景
-    assert not session.is_on_the_model((float("nan"),) * 3)     # ピック失敗
+    assert session.faces.is_on_the_model((0.030, 0.020, 0.020))       # モデルの上
+    assert session.faces.is_on_the_model((0.030, 0.020, 0.0205))      # すぐ外側は許す
+    assert not session.faces.is_on_the_model((0.030, 0.020, 5.0))     # 遠い背景
+    assert not session.faces.is_on_the_model((float("nan"),) * 3)     # ピック失敗
 
 
 def test_a_failed_pick_is_refused_by_the_core(session):
     """NaN が来たら、黙って先頭の面を選ばずに止まること（設計原則 6）。"""
     with pytest.raises(facetsetfem.FacetSetFemError) as excinfo:
-        session.pick_patch((float("nan"), 0.0, 0.0), 0.01)
+        session.faces.pick_patch((float("nan"), 0.0, 0.0), 0.01)
     assert "数値になっていません" in str(excinfo.value)
 
 
@@ -371,9 +371,13 @@ def test_a_real_mouse_click_selects_faces(window, qt_app):
     qt_app.processEvents()
 
     assert len(window.session.electrode("E1").patches) == 1, "クリックで選べていない"
-    # 掛け直しは何度呼んでも例外にならないこと
-    window._arm_picking()
-    window._arm_picking()
+    # 描き直しても（`plotter.clear()`）、もう一度モードに入っても、クリックは 1 回だけ効く
+    window.refresh_view()
+    window.picking.begin(page._on_picked, page._on_hover, page._on_stroke_end)
+    iren.LeftButtonPressEvent()
+    iren.LeftButtonReleaseEvent()
+    qt_app.processEvents()
+    assert len(window.session.electrode("E1").patches) == 2
     page.pick_button.setChecked(False)
     window.hide()
 
@@ -425,7 +429,7 @@ def test_dragging_with_shift_paints_faces(painting_window, qt_app):
     w, h = window.plotter.render_window.GetSize()
     # まずクリックでパッチを置き、それから塗り足す
     _drag(window, qt_app, [(w // 2, h // 2)])
-    before = window.session.electrode_faces("E1")["n_faces"]
+    before = window.session.faces.resolve("E1")["n_faces"]
     assert before > 1, "クリックでパッチが置けていない"
 
     _drag(
@@ -435,7 +439,7 @@ def test_dragging_with_shift_paints_faces(painting_window, qt_app):
     )
     spec = window.session.electrode("E1")
     assert spec.added_faces, "Shift+ドラッグで面が足されていない"
-    assert window.session.electrode_faces("E1")["n_faces"] > before
+    assert window.session.faces.resolve("E1")["n_faces"] > before
     # 塗り終わりに面積の表示も追いつく
     assert "cm²" in window.page_electrode.summary.text()
     assert "手で足した面" in window.page_electrode.hand_edits.text()
@@ -445,12 +449,12 @@ def test_dragging_with_alt_erases_faces(painting_window, qt_app):
     window = painting_window
     w, h = window.plotter.render_window.GetSize()
     _drag(window, qt_app, [(w // 2, h // 2)])
-    before = window.session.electrode_faces("E1")["n_faces"]
+    before = window.session.faces.resolve("E1")["n_faces"]
 
     window.page_electrode.brush_spin.setValue(0.5)  # 細い筆で縁だけ削る
     _drag(window, qt_app, [(w // 2, h // 2), (w // 2 + 4, h // 2)], alt=True)
     assert window.session.electrode("E1").removed_faces, "Alt+ドラッグで外れていない"
-    assert window.session.electrode_faces("E1")["n_faces"] < before
+    assert window.session.faces.resolve("E1")["n_faces"] < before
 
 
 def test_a_plain_drag_still_rotates(painting_window, qt_app):
@@ -461,12 +465,12 @@ def test_a_plain_drag_still_rotates(painting_window, qt_app):
     window = painting_window
     w, h = window.plotter.render_window.GetSize()
     _drag(window, qt_app, [(w // 2, h // 2)])
-    faces = window.session.electrode_faces("E1")["n_faces"]
+    faces = window.session.faces.resolve("E1")["n_faces"]
     camera = tuple(window.plotter.camera.position)
 
     _drag(window, qt_app, [(w // 2 + d, h // 2 + d // 2) for d in range(0, 100, 10)])
     assert tuple(window.plotter.camera.position) != camera, "回転していない"
-    assert window.session.electrode_faces("E1")["n_faces"] == faces, "回転で面が変わった"
+    assert window.session.faces.resolve("E1")["n_faces"] == faces, "回転で面が変わった"
 
 
 def test_one_stroke_is_one_undo_step(painting_window, qt_app):
@@ -474,14 +478,14 @@ def test_one_stroke_is_one_undo_step(painting_window, qt_app):
     window = painting_window
     w, h = window.plotter.render_window.GetSize()
     _drag(window, qt_app, [(w // 2, h // 2)])
-    after_patch = window.session.electrode_faces("E1")["n_faces"]
+    after_patch = window.session.faces.resolve("E1")["n_faces"]
 
     _drag(window, qt_app, [(w // 2 + dx, h // 2) for dx in range(0, 40, 8)], shift=True)
-    assert window.session.electrode_faces("E1")["n_faces"] > after_patch
+    assert window.session.faces.resolve("E1")["n_faces"] > after_patch
 
     window.undo()
     assert window.session.electrode("E1").added_faces == []
-    assert window.session.electrode_faces("E1")["n_faces"] == after_patch
+    assert window.session.faces.resolve("E1")["n_faces"] == after_patch
 
 
 def test_hovering_previews_what_will_be_painted(painting_window, qt_app):
@@ -492,10 +496,10 @@ def test_hovering_previews_what_will_be_painted(painting_window, qt_app):
     iren.SetEventPosition(w // 2, h // 2)
     iren.MouseMoveEvent()
     qt_app.processEvents()
-    assert window.plotter.actors.get(window.PREVIEW_ACTOR) is not None
+    assert window.plotter.actors.get(window.view.PREVIEW_ACTOR) is not None
     # 面はまだ増えない（予告なので）
     with pytest.raises(facetsetfem.FacetSetFemError):
-        window.session.electrode_faces("E1")
+        window.session.faces.resolve("E1")
 
 
 def test_adding_a_patch_can_be_undone(window):

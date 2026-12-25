@@ -62,7 +62,7 @@ def test_electrode_changes_are_named(session):
     spec = session.electrode("E1")
     spec.current = 3.0e-3
     spec.shell_pids = []
-    session.add_patch("E1", (0.030, 0.020, 0.020), 0.010)
+    session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.010)
     assert session.changes_since_solve() == ["電極 E1 の総電流・面"]
 
 
@@ -137,7 +137,7 @@ def test_a_fresh_result_shows_no_warning(window):
     assert window.session.changes_since_solve() == []
     assert not _shown(window.page_result.stale_label)
     assert not _shown(window.stale_status)
-    assert window._result_item.text(0) == "結果"
+    assert window.tree.result_item.text(0) == "結果"
 
 
 def test_changing_sigma_in_the_panel_flags_the_result(window, qt_app):
@@ -149,8 +149,8 @@ def test_changing_sigma_in_the_panel_flags_the_result(window, qt_app):
     assert "σ（PID 2）" in window.page_result.stale_label.text()
     assert "F5" in window.page_result.stale_label.text()
     assert _shown(window.stale_status)
-    assert window._result_item.text(0) == "結果（条件が変わっています）"
-    assert "σ（PID 2）" in window._result_item.toolTip(0)
+    assert window.tree.result_item.text(0) == "結果（条件が変わっています）"
+    assert "σ（PID 2）" in window.tree.result_item.toolTip(0)
     # 結果は消さない（解き直すまで見比べられる）
     assert window.session.solution is not None
 
@@ -160,7 +160,7 @@ def test_changing_sigma_in_the_panel_flags_the_result(window, qt_app):
     qt_app.processEvents()
     assert not _shown(window.page_result.stale_label)
     assert not _shown(window.stale_status)
-    assert window._result_item.text(0) == "結果"
+    assert window.tree.result_item.text(0) == "結果"
 
 
 def test_the_solver_page_also_flags_the_result(window):
@@ -179,7 +179,7 @@ def test_undo_clears_the_warning(window):
     assert _shown(window.stale_status)
     window.undo()
     assert not _shown(window.stale_status)
-    assert window._result_item.text(0) == "結果"
+    assert window.tree.result_item.text(0) == "結果"
 
 
 def test_exporting_a_stale_result_says_so(window, tmp_path):

@@ -37,7 +37,7 @@ def session(sample_bdf) -> Session:
 
 def test_a_square_is_picked_with_about_its_nominal_area(session):
     """2 cm 角を置くと、指定面積（4 cm²）に近い面が選ばれ、輪郭と法線も返ること。"""
-    info = session.pick_patch(TOP, **SQUARE)
+    info = session.faces.pick_patch(TOP, **SQUARE)
     assert info["shape"] == "rect"
     assert info["nominal_area"] == pytest.approx(4.0e-4, rel=1e-12)
     # サンプルは粗い（面 1 枚が約 9 mm²）ので縁のぶん数 % ずれる
@@ -51,7 +51,7 @@ def test_a_square_is_picked_with_about_its_nominal_area(session):
 
 def test_the_circle_keeps_working_as_before(session):
     """円は従来どおり半径だけで置ける（既存のケースファイル・スクリプトを壊さない）。"""
-    info = session.pick_patch(TOP, 0.012)
+    info = session.faces.pick_patch(TOP, 0.012)
     assert info["shape"] == "circle"
     assert info["nominal_area"] == pytest.approx(np.pi * 0.012**2)
     assert info["outline"].shape[1] == 3
@@ -60,12 +60,12 @@ def test_the_circle_keeps_working_as_before(session):
 def test_rectangles_survive_a_case_file_round_trip(session, tmp_path):
     """ケースファイルには形・寸法・角の半径・向きが人の読める形で残ること。"""
     session.add_electrode("E1", role="anode", current=CURRENT)
-    session.add_patch(
+    session.faces.add_patch(
         "E1", TOP, pid=1, shape="rect", width=0.03, height=0.02, corner_radius=0.004,
         axis=[0.0, 1.0, 0.0], angle=30.0,
     )
     session.add_electrode("E2", role="cathode", current=CURRENT)
-    session.add_patch("E2", BOTTOM, 0.012)
+    session.faces.add_patch("E2", BOTTOM, 0.012)
 
     path = tmp_path / "case.yaml"
     session.save_case(path)
@@ -161,16 +161,16 @@ def test_a_bad_patch_in_a_case_file_says_where_and_how(tmp_path, sample_bdf, pat
 def test_a_mistyped_key_is_refused(session):
     """キーの打ち間違い（widht）を黙って無視しないこと。黙ると既定の円になる。"""
     with pytest.raises(facetsetfem.FacetSetFemError, match="使えないキー"):
-        session.pick_patch(TOP, shape="rect", widht=0.02, height=0.02, axis=[1, 0, 0])
+        session.faces.pick_patch(TOP, shape="rect", widht=0.02, height=0.02, axis=[1, 0, 0])
 
 
 def test_a_model_with_rectangle_electrodes_can_be_solved(session):
     """矩形の電極で解けて、電極の面積はクリックで見えたものと同じであること。"""
     session.add_electrode("E1", role="anode", current=CURRENT)
     session.add_electrode("E2", role="cathode", current=CURRENT)
-    session.add_patch("E1", TOP, **SQUARE, corner_radius=0.003)
-    session.add_patch("E2", BOTTOM, **SQUARE)
-    picked = session.pick_patch(TOP, **SQUARE, corner_radius=0.003)
+    session.faces.add_patch("E1", TOP, **SQUARE, corner_radius=0.003)
+    session.faces.add_patch("E2", BOTTOM, **SQUARE)
+    picked = session.faces.pick_patch(TOP, **SQUARE, corner_radius=0.003)
     info = {e["name"]: e for e in session.electrode_info()}
     assert info["E1"]["area"] == picked["area"]
     result = session.solve()
@@ -180,15 +180,15 @@ def test_a_model_with_rectangle_electrodes_can_be_solved(session):
 
 def test_a_mismatch_with_the_nominal_area_is_flagged(session):
     """電極に対してメッシュが粗すぎると警告する。面積は実面積で計算されている。"""
-    fine = session.pick_patch(TOP, **SQUARE)
+    fine = session.faces.pick_patch(TOP, **SQUARE)
     text, warn = describe_selection(fine)
     assert "指定 4.00 cm²" in text and not warn
     # 3 mm 角は面 1 枚（約 9 mm²）とほぼ同じ大きさ。指定 9 mm² から大きくずれる
-    tiny = session.pick_patch(TOP, shape="rect", width=0.003, height=0.003, axis=[1, 0, 0])
+    tiny = session.faces.pick_patch(TOP, shape="rect", width=0.003, height=0.003, axis=[1, 0, 0])
     text, warn = describe_selection(tiny)
     assert warn, text
     # 半径 0 の円（筆の 1 枚選び）は比べない
-    assert describe_selection(session.pick_patch(TOP, 0.0))[1] is False
+    assert describe_selection(session.faces.pick_patch(TOP, 0.0))[1] is False
 
 
 # --- GUI ---------------------------------------------------------------------
@@ -250,7 +250,7 @@ def test_a_click_places_a_rectangle_square_to_the_screen(window):
     assert patch.axis == pytest.approx((1.0, 0.0, 0.0), abs=1e-9)
     assert (patch.width, patch.height) == pytest.approx((0.03, 0.01))
     # 選ばれた面は x に長い
-    faces = window.session.electrode_polydata("E1")
+    faces = window.session.faces.polydata("E1")
     extent = np.ptp(faces.points[np.unique(faces.faces.reshape(-1, 4)[:, 1:])], axis=0)
     assert extent[0] > 2 * extent[1]
     # 一覧に形と指定面積が出る
@@ -311,13 +311,13 @@ def test_hovering_shows_the_outline_of_the_electrode(window, qt_app):
         iren.SetEventPosition(w // 2, h // 2)
         iren.MouseMoveEvent()
         qt_app.processEvents()
-        assert window.plotter.actors.get(window.PREVIEW_ACTOR) is not None
-        assert window.plotter.actors.get(window.OUTLINE_ACTOR) is not None
+        assert window.plotter.actors.get(window.view.PREVIEW_ACTOR) is not None
+        assert window.plotter.actors.get(window.view.OUTLINE_ACTOR) is not None
         # 削除モードは筆で消すので、電極の輪郭は出さない
         page.erase_mode.setChecked(True)
         iren.MouseMoveEvent()
         qt_app.processEvents()
-        assert window.plotter.actors.get(window.OUTLINE_ACTOR) is None
+        assert window.plotter.actors.get(window.view.OUTLINE_ACTOR) is None
     finally:
         page.erase_mode.setChecked(False)
         page.add_mode.setChecked(True)

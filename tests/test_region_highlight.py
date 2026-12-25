@@ -68,10 +68,11 @@ def test_region_surface_is_the_boundary_of_the_region(buried_bdf):
 
 
 def test_the_boundary_matches_what_vtk_extracts(session):
+    grid = session.scene.grid()
     for pid in (1, 2):
-        ours = session.region_boundary(pid)
-        reference = session.region_grid(pid).extract_surface(algorithm="dataset_surface")
-        reference = reference.triangulate()
+        ours = session.scene.region_boundary(pid)
+        region = grid.extract_cells(np.flatnonzero(grid.cell_data["PID"] == pid))
+        reference = region.extract_surface(algorithm="dataset_surface").triangulate()
         assert ours.n_cells == reference.n_cells
         assert ours.area == pytest.approx(reference.area, rel=1e-12)
         assert "Normals" in ours.point_data  # 陰影のため（SPEC §6.3）
@@ -79,16 +80,16 @@ def test_the_boundary_matches_what_vtk_extracts(session):
 
 def test_a_buried_region_is_highlighted_without_the_volume_mesh(session):
     # PID 2 は体表面に出ていない（外表面からは切り出せない）
-    assert session.region_polydata(2).n_cells == 0
-    boundary = session.region_boundary(2)
+    assert session.scene.region_polydata(2).n_cells == 0
+    boundary = session.scene.region_boundary(2)
     assert boundary.n_cells > 0
     assert set(boundary.cell_data["PID"]) == {2}
-    assert session._grid is None, "ハイライトのために体積メッシュを組み立てた"
+    assert session.scene._grid is None, "ハイライトのために体積メッシュを組み立てた"
     # 形だけなので使い回す
-    assert session.region_boundary(2) is boundary
+    assert session.scene.region_boundary(2) is boundary
 
 
 def test_the_gui_highlights_a_buried_region_without_the_volume_mesh(main_window, buried_bdf):
     main_window.open_mesh(buried_bdf, "mm")
     main_window.refresh_view(highlight_pid=2)
-    assert main_window.session._grid is None
+    assert main_window.session.scene._grid is None

@@ -23,15 +23,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
-from ._core import FacetSetFemError, Mesh
-from .i18n import error_text, tr
+from ._core import Mesh
+from .i18n import make_error, tr
 from .study import COMPLETE, Study
 
 __all__ = ["ContactFit", "fit_contact_impedance"]
-
-
-def _error(what: str, where_: str, hint: str) -> FacetSetFemError:
-    return FacetSetFemError(error_text(what, where_, hint))
 
 
 @dataclass
@@ -68,13 +64,13 @@ def fit_contact_impedance(
     """
     where = "fit_contact_impedance()"
     if not (isinstance(measured_ohm, (int, float)) and math.isfinite(measured_ohm) and measured_ohm > 0):
-        raise _error(
+        raise make_error(
             tr("The measured resistance must be a positive finite value: {value}", value=measured_ohm),
             where,
             tr("Give the inter-electrode resistance measured with the stimulator in Ω"),
         )
     if not 0.0 < rtol < 1.0:
-        raise _error(
+        raise make_error(
             tr("rtol is out of range: {value}", value=rtol),
             where,
             tr("Give a relative tolerance with 0 < rtol < 1 (default 1e-4)"),
@@ -83,7 +79,7 @@ def fit_contact_impedance(
     targets = list(electrodes) if electrodes is not None else names
     unknown = [n for n in targets if n not in names]
     if unknown or not targets:
-        raise _error(
+        raise make_error(
             tr("No such electrode: {name}", name=", ".join(unknown) or "-"),
             where,
             tr("The electrodes in this case are {known}", known=", ".join(names)),
@@ -128,7 +124,7 @@ def fit_contact_impedance(
         z = z_prev * 1.0e-6
     r = resistance(z)
     if r > measured_ohm and z <= z_prev * 1.0e-6:
-        raise _error(
+        raise make_error(
             tr(
                 "Even with an almost zero contact impedance the model's resistance ({r:.4g} Ω) "
                 "exceeds the measured {m:.4g} Ω",
@@ -151,7 +147,7 @@ def fit_contact_impedance(
             hi = zz if hi is None else min(hi, zz)
     while not done(z, r):
         if len(evaluations) >= max_evaluations:
-            raise _error(
+            raise make_error(
                 tr(
                     "The contact impedance did not converge in {n} solves (last z = {z:.4g} Ω·m², "
                     "R = {r:.4g} Ω, measured {m:.4g} Ω)",

@@ -75,7 +75,7 @@ def test_loads_the_spec_example(case_dir):
     study = facetsetfem.Study.load(case_dir / "case.yaml")
     assert study.length_unit == "mm"
     assert [m.pid for m in study.materials] == [1, 2, 3]
-    assert study.region_names() == {1: "skin", 2: "fat", 3: "muscle"}
+    assert [m.name for m in study.materials] == ["skin", "fat", "muscle"]
     assert [e.name for e in study.electrodes] == ["E1", "E2"]
     assert study.electrodes[0].role == "anode"
     assert study.electrodes[1].shell_pids == [201]

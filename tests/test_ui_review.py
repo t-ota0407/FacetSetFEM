@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from facetsetfem.gui.state import Session
+from facetsetfem.gui.summary import result_summary
 
 SIGMA = {1: 0.10, 2: 0.04, 3: 0.35}
 CURRENT = 2.0e-3
@@ -140,7 +141,7 @@ def test_the_isosurface_is_coloured_on_the_whole_model_range(window, qt_app):
     page.mode.setCurrentIndex(page.mode.findData("isosurface"))
     assert FIELD in window.plotter.scalar_bars.keys()
     lo, hi = window.plotter.scalar_bars[FIELD].GetLookupTable().GetRange()
-    assert (lo, hi) == pytest.approx(window.session.field_range(FIELD))
+    assert (lo, hi) == pytest.approx(window.session.scene.field_range(FIELD))
     assert hi > lo
     assert page.iso_value.text().startswith("いまのしきい値")
     page.mode.setCurrentIndex(page.mode.findData("volume"))
@@ -149,7 +150,7 @@ def test_the_isosurface_is_coloured_on_the_whole_model_range(window, qt_app):
 
 def test_streamlines_can_be_seen_through_the_surface(window, qt_app):
     """流線は体の中を通るので、重ねている間は外表面を透かす。"""
-    from facetsetfem.gui.main_window import STREAMLINE_SURFACE_OPACITY
+    from facetsetfem.gui.view3d import STREAMLINE_SURFACE_OPACITY
 
     _solve(window, qt_app)
     window.page_result.streamlines.setChecked(True)
@@ -184,7 +185,7 @@ def test_removing_an_electrode_leaves_its_page(window, qt_app):
     """消した電極のページ（名前・設定）を右のパネルに出したままにしない。"""
     window.session.add_electrode("E3", role="cathode", current=CURRENT, shell_pids=[201])
     window.refresh_tree()
-    item = next(i for i in window._tree_items() if i.text(0).startswith("E3"))
+    item = next(i for i in window.tree.items() if i.text(0).startswith("E3"))
     window.tree.setCurrentItem(item)
     assert window.pages.currentWidget() is window.page_electrode
     assert window.page_electrode.name == "E3"
@@ -195,7 +196,7 @@ def test_removing_an_electrode_leaves_its_page(window, qt_app):
 
 def test_undo_reloads_the_open_page(window):
     """Undo で戻した値を、開いているページの欄にも戻す（以前は古い値のまま）。"""
-    item = next(i for i in window._tree_items() if i.text(0).startswith("E1"))
+    item = next(i for i in window.tree.items() if i.text(0).startswith("E1"))
     window.tree.setCurrentItem(item)
     page = window.page_electrode
     page.current_spin.setValue(5.0)
@@ -221,7 +222,7 @@ def test_pages_scroll_instead_of_stretching_the_window(window):
     for page in (window.page_mesh, window.page_region, window.page_electrode,
                  window.page_solver, window.page_result):
         assert isinstance(page, QScrollArea)
-    item = next(i for i in window._tree_items() if i.text(0).startswith("E1"))
+    item = next(i for i in window.tree.items() if i.text(0).startswith("E1"))
     window.tree.setCurrentItem(item)
     window.page_electrode.shape_combo.setCurrentIndex(1)  # 矩形は欄が増える
     window.page_result.show_staleness(["σ（PID 2）"])
@@ -260,7 +261,7 @@ def test_closing_asks_about_unsaved_changes(window, monkeypatch):
 
 def test_the_scalar_bar_title_drops_the_bars_and_splits_the_unit():
     """VTK の既定のフォントでは `|` が描かれない。量と単位は 2 行に分けて細い帯に収める。"""
-    from facetsetfem.gui.main_window import scalar_bar_title
+    from facetsetfem.gui.view3d import scalar_bar_title
 
     assert scalar_bar_title("|J| [A/m2]") == "J\n[A/m2]"
     assert scalar_bar_title("power density [W/m3]") == "power density\n[W/m3]"
@@ -275,7 +276,7 @@ def test_the_scalar_bar_gets_its_own_strip_beside_the_model(window, qt_app):
     """カラーバーはモデルと別の描画領域（右端の帯）に置き、モデルと重ねない。"""
     _solve(window, qt_app)
     main = window.plotter.renderer
-    strip = window._scalar_bar_renderer
+    strip = window.view._scalar_bar_renderer
     assert main.GetViewport()[2] < 1.0
     assert strip.GetViewport()[0] == pytest.approx(main.GetViewport()[2])
     assert strip.GetActors2D().GetNumberOfItems() >= 1  # バーと見出し
@@ -285,7 +286,7 @@ def test_the_scalar_bar_gets_its_own_strip_beside_the_model(window, qt_app):
 
 def test_coloured_surfaces_are_not_darkened_too_much_by_shading(window, qt_app):
     """値で塗っている間は環境光を足し、光の当たらない面でも色が読めるようにする。"""
-    from facetsetfem.gui.main_window import SCALAR_LIGHTING
+    from facetsetfem.gui.view3d import SCALAR_LIGHTING
 
     _solve(window, qt_app)
     ambients = [
@@ -302,7 +303,7 @@ def test_choosing_a_slice_faces_it_and_shows_the_body_outline(window, qt_app):
     """断面を選ぶと正面から見る向きにし、体の外形を薄く重ねる。"""
     import numpy as np
 
-    from facetsetfem.gui.main_window import SECTION_CONTEXT_OPACITY
+    from facetsetfem.gui.view3d import SECTION_CONTEXT_OPACITY
 
     _solve(window, qt_app)
     page = window.page_result
@@ -320,12 +321,12 @@ def test_choosing_a_slice_faces_it_and_shows_the_body_outline(window, qt_app):
 
 def test_other_electrodes_are_outlined_while_one_is_edited(window):
     """選んでいない電極も、縁を役割の色で描いて位置を見せる。"""
-    from facetsetfem.gui.main_window import ELECTRODE_OUTLINE_COLORS
+    from facetsetfem.gui.view3d import ELECTRODE_OUTLINE_COLORS
     from pyvista import Color
 
-    outline = window.session.electrode_outline("E1")
+    outline = window.session.faces.outline("E1")
     assert outline.n_cells > 0
-    window.select_item("electrode", "E2")
+    window.tree.select("electrode", "E2")
     anode = Color(ELECTRODE_OUTLINE_COLORS["anode"]).float_rgb
     colours = [
         tuple(actor.GetProperty().GetColor())
@@ -349,7 +350,7 @@ def test_a_bad_tolerance_is_explained_where_it_was_typed(window):
     assert "範囲外" in tolerance_problem("5")
     assert "範囲外" in tolerance_problem("-1")
     assert "数値として読めません" in tolerance_problem("abc")
-    window.select_item("solver", None)
+    window.tree.select("solver", None)
     page = window.page_solver
     page.tolerance.setText("5")
     page.tolerance.editingFinished.emit()
@@ -383,9 +384,9 @@ def test_an_unset_conductivity_reads_as_unset(window):
 
 def test_removing_a_patch_needs_a_selection(window):
     page = window.page_electrode
-    window.select_item("electrode", "E1")
+    window.tree.select("electrode", "E1")
     assert not page.remove_patch_button.isEnabled()
-    window.session.add_patch("E1", (0.030, 0.020, 0.020), 0.005, pid=1)
+    window.session.faces.add_patch("E1", (0.030, 0.020, 0.020), 0.005, pid=1)
     page.bind("E1")
     assert not page.remove_patch_button.isEnabled()
     page.patch_list.setCurrentRow(0)
@@ -405,7 +406,7 @@ def test_only_the_controls_of_the_current_mode_can_be_used(window, qt_app):
 
 
 def test_statistics_carry_units_and_a_zero_reference_reads_as_zero(sample_bdf):
-    from facetsetfem.gui.state import REGION_STATS_COLUMNS
+    from facetsetfem.gui.summary import REGION_STATS_COLUMNS
 
     assert "|J| max [A/m²]" in REGION_STATS_COLUMNS
     assert "|E| 99% [V/m]" in REGION_STATS_COLUMNS
@@ -414,7 +415,7 @@ def test_statistics_carry_units_and_a_zero_reference_reads_as_zero(sample_bdf):
     _setup(s)
     s.study.output.reference_potential = "cathode_mean"
     s.solve()
-    summary = s.result_summary()
+    summary = result_summary(s)
     assert "E2: 0 V" in summary, summary  # 以前は -5.3e-17 V と出ていた
     assert "電位の基準: 陰極の平均 = 0 V" in summary
 
@@ -424,12 +425,12 @@ def test_the_sample_model_has_skin_under_the_electrodes(sample_bdf):
     s = Session()
     s.open_mesh(sample_bdf, "mm")
     _setup(s)
-    faces = s.electrode_polydata("E1")
+    faces = s.faces.polydata("E1")
     top = faces.points[:, 2].max()
     assert top == pytest.approx(0.020)
-    pick = s.pick_patch((0.030, 0.020, 0.020), 0.001)
+    pick = s.faces.pick_patch((0.030, 0.020, 0.020), 0.001)
     assert pick["n_faces"] > 0
-    assert s.pick_patch((0.030, 0.020, 0.020), 0.001, pid=1)["n_faces"] == pick["n_faces"]
+    assert s.faces.pick_patch((0.030, 0.020, 0.020), 0.001, pid=1)["n_faces"] == pick["n_faces"]
 
 
 # --- コミット後の見直しで見つけたもの -----------------------------------------
@@ -437,7 +438,7 @@ def test_the_sample_model_has_skin_under_the_electrodes(sample_bdf):
 
 def test_overlays_on_the_surface_are_drawn_in_front(window, qt_app):
     """電極の面は体表面と同じ高さなので、奥行きの比較で手前に出す（z-fighting を避ける）。"""
-    window.select_item("electrode", "E1")
+    window.tree.select("electrode", "E1")
     def offset(actor):
         from vtkmodules.vtkCommonCore import reference
 
@@ -468,7 +469,7 @@ def test_redrawing_keeps_the_selected_electrode_highlighted(window, qt_app):
             if hasattr(a, "GetMapper") and hasattr(a.GetProperty(), "GetAmbient")
         )
 
-    window.select_item("electrode", "E2")
+    window.tree.select("electrode", "E2")
     assert has_red_face()
     _solve(window, qt_app)
     assert has_red_face(), "求解の後で強調が消えた"
@@ -479,12 +480,12 @@ def test_redrawing_keeps_the_selected_electrode_highlighted(window, qt_app):
 def test_leaving_a_section_restores_the_previous_view(window, qt_app):
     _solve(window, qt_app)
     camera = window.plotter.renderer.GetActiveCamera()
-    before = window._camera_state(camera)
+    before = window.view.camera_state(camera)
     page = window.page_result
     page.mode.setCurrentIndex(page.mode.findData("slice"))
-    assert window._camera_state(camera) != before
+    assert window.view.camera_state(camera) != before
     page.mode.setCurrentIndex(page.mode.findData("volume"))
-    after = window._camera_state(camera)
+    after = window.view.camera_state(camera)
     for a, b in zip(after, before):
         assert a == pytest.approx(b)
 
@@ -543,12 +544,12 @@ def test_opening_another_model_cancels_the_running_solve(window, sample_bdf, qt_
 
 def test_the_colour_range_tooltip_explains_the_option_again(window):
     """領域を隠して使えるようになったら、使い方の説明に戻る（以前は「…ときに使えます」のまま）。"""
-    from facetsetfem.gui.state import TRANSPARENT, VISIBLE
+    from facetsetfem.gui.scene import TRANSPARENT, VISIBLE
 
     box = window.page_result.fit_range
     assert "使えます" in box.toolTip()
-    items = [i for i in window._tree_items() if window._item_key(i) == ("region", 1)]
-    window.set_part_view(items, TRANSPARENT)
+    items = [i for i in window.tree.items() if window.tree.item_key(i) == ("region", 1)]
+    window.tree.set_part_view(items, TRANSPARENT)
     assert box.isEnabled() and "使えます" not in box.toolTip() and "色の範囲" in box.toolTip()
-    window.set_part_view(items, VISIBLE)
+    window.tree.set_part_view(items, VISIBLE)
     assert not box.isEnabled() and "使えます" in box.toolTip()

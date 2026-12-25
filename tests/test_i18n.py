@@ -158,10 +158,11 @@ def test_tr_fills_placeholders_in_both_languages(english):
 
 def test_session_texts_are_english_by_default(english, sample_bdf):
     from facetsetfem.gui.state import Session
+    from facetsetfem.gui.summary import mesh_summary, result_summary
 
     s = Session()
     s.open_mesh(sample_bdf, "mm")
-    summary = s.mesh_summary()
+    summary = mesh_summary(s)
     assert summary.startswith("File: ") and "Nodes: 936" in summary
     assert not JAPANESE.search(summary)
     for pid, sigma in {1: 0.10, 2: 0.04, 3: 0.35}.items():
@@ -171,7 +172,7 @@ def test_session_texts_are_english_by_default(english, sample_bdf):
     s.solve()
     s.set_conductivity(2, 0.05)
     assert s.changes_since_solve() == ["σ (PID 2)"]
-    assert "Mean potential of each electrode:" in s.result_summary()
+    assert "Mean potential of each electrode:" in result_summary(s)
 
 
 def test_dialogs_are_english_by_default(english, main_window):

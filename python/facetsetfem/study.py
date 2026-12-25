@@ -42,7 +42,7 @@ from ._core import (
     read_nastran,
     wedge_order_choices,
 )
-from .i18n import error_text, tr
+from .i18n import make_error, tr
 
 __all__ = [
     "ElectrodeSpec",
@@ -66,11 +66,6 @@ UNIFORM = "uniform_current_density"
 COMPLETE = "complete_electrode"
 
 
-def _error(what: str, where_: str, hint: str) -> FacetSetFemError:
-    """「何が」「どこで」「どうすれば直るか」を揃えたエラーを作る（設計原則 6）。"""
-    return FacetSetFemError(error_text(what, where_, hint))
-
-
 def _in(where_: str, part: str) -> str:
     """「<場所> の <項目>」（英語は "<項目> in <場所>"）。"""
     return tr("{part} in {where}", part=part, where=where_)
@@ -78,7 +73,7 @@ def _in(where_: str, part: str) -> str:
 
 def _require(mapping: Any, key: str, where_: str, hint: str) -> Any:
     if not isinstance(mapping, dict) or key not in mapping:
-        raise _error(tr("The required item {key} is missing", key=key), where_, hint)
+        raise make_error(tr("The required item {key} is missing", key=key), where_, hint)
     return mapping[key]
 
 
@@ -93,7 +88,7 @@ def _number(cast: Callable[[Any], Any], value: Any, key: str, where_: str, hint:
             raise TypeError(value)
         return cast(value)
     except (TypeError, ValueError) as exc:
-        raise _error(
+        raise make_error(
             tr("Cannot read {key} as a number: {value}", key=key, value=repr(value)),
             _in(where_, key),
             hint,
@@ -109,7 +104,7 @@ def _list_of(data: Any, key: str, where_: str, hint: str) -> list:
     if data is None:
         return []
     if not isinstance(data, (list, tuple)):
-        raise _error(
+        raise make_error(
             tr("{key} is not a list: {value}", key=key, value=repr(data)), _in(where_, key), hint
         )
     return list(data)
@@ -359,7 +354,7 @@ class Study:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise _error(
+            raise make_error(
                 tr("Cannot open the case file: {error}", error=exc),
                 str(path),
                 tr("Check that the path is right and that the file is readable"),
@@ -367,7 +362,7 @@ class Study:
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as exc:
-            raise _error(
+            raise make_error(
                 tr("Cannot read as YAML: {error}", error=exc),
                 str(path),
                 tr("Check the indentation and quotes"),
@@ -379,7 +374,7 @@ class Study:
         """辞書（YAML をパースした結果）から作る。"""
         where = str(path) if path else tr("<case definition>")
         if not isinstance(data, dict):
-            raise _error(
+            raise make_error(
                 tr("The case file does not contain a mapping"),
                 where,
                 tr("Write version / mesh / materials / electrodes following the example in SPEC §3.3"),
@@ -387,7 +382,7 @@ class Study:
 
         version = data.get("version", CASE_VERSION)
         if version != CASE_VERSION:
-            raise _error(
+            raise make_error(
                 tr("Unsupported case file format: version={version}", version=version),
                 _in(where, "version"),
                 tr("This version of facetsetfem reads version: {v}", v=CASE_VERSION),
@@ -410,7 +405,7 @@ class Study:
         )
         element_order = mesh.get("element_order", 1)
         if isinstance(element_order, bool) or element_order not in ELEMENT_ORDERS:
-            raise _error(
+            raise make_error(
                 tr("Unknown element order: {value}", value=element_order),
                 _in(_in(where, "mesh"), "element_order"),
                 tr(
@@ -573,10 +568,6 @@ class Study:
             written.append(path)
         return written
 
-    def region_names(self) -> dict[int, str]:
-        """PID → 領域名。GUI のツリー表示に使う（コアは名前を持たない）。"""
-        return {m.pid: m.name for m in self.materials if m.name}
-
 
 # --- 各節のパース -----------------------------------------------------------
 
@@ -586,23 +577,22 @@ def _material_from(data: Any, where_: str) -> Material:
     sigma = _require(
         data, "sigma", where_, tr("Write the conductivity in S/m (e.g. muscle 0.35)")
     )
-    try:
-        return Material(pid=int(pid), sigma=float(sigma), name=str(data.get("name", "")))
-    except (TypeError, ValueError) as exc:
-        raise _error(
-            tr("Cannot read pid / sigma as numbers: {error}", error=exc),
-            where_,
-            tr("Write pid as an integer and sigma as a real number (S/m)"),
-        ) from exc
+    hint = tr("Write pid as an integer and sigma as a real number (S/m)")
+    return Material(
+        pid=_number(int, pid, "pid", where_, hint),
+        sigma=_number(float, sigma, "sigma", where_, hint),
+        name=str(data.get("name", "")),
+    )
 
 
 def _electrode_from(data: Any, where_: str) -> ElectrodeSpec:
     name = _require(data, "name", where_, tr("Write the electrode name"))
     role = _require(data, "role", where_, tr("Write anode or cathode"))
-    current = _require(data, "current", where_, tr("Write the total current in A (e.g. 2.0e-3)"))
+    current_hint = tr("Write the total current in A (e.g. 2.0e-3)")
+    current = _require(data, "current", where_, current_hint)
     distribution = str(data.get("distribution", UNIFORM))
     if distribution not in distribution_choices():
-        raise _error(
+        raise make_error(
             tr("Unsupported current distribution: {d}", d=distribution),
             _in(where_, "distribution"),
             tr(
@@ -613,7 +603,7 @@ def _electrode_from(data: Any, where_: str) -> ElectrodeSpec:
     contact_impedance = _contact_impedance_from(data, distribution, where_)
     faces = data.get("faces") or {}
     if not isinstance(faces, dict):
-        raise _error(
+        raise make_error(
             tr("faces is not a mapping"),
             _in(where_, "faces"),
             tr("Write lists of shell_pids and element_ids"),
@@ -629,7 +619,7 @@ def _electrode_from(data: Any, where_: str) -> ElectrodeSpec:
     added = _face_refs_from(faces.get("added"), _in(where_, "faces.added"))
     removed = _face_refs_from(faces.get("removed"), _in(where_, "faces.removed"))
     if not shell_pids and not element_ids and not patches and not added:
-        raise _error(
+        raise make_error(
             tr("Electrode {name} has no faces", name=name),
             _in(where_, "faces"),
             tr(
@@ -637,18 +627,10 @@ def _electrode_from(data: Any, where_: str) -> ElectrodeSpec:
                 "(use patches for models without shell elements; SPEC §11.1)"
             ),
         )
-    try:
-        current = float(current)
-    except (TypeError, ValueError) as exc:
-        raise _error(
-            tr("Cannot read current as a number: {value}", value=repr(current)),
-            where_,
-            tr("Write the total current in A (e.g. 2.0e-3)"),
-        ) from exc
     return ElectrodeSpec(
         name=str(name),
         role=str(role),
-        current=current,
+        current=_number(float, current, "current", where_, current_hint),
         shell_pids=shell_pids,
         element_ids=element_ids,
         patches=patches,
@@ -668,7 +650,7 @@ def _contact_impedance_from(data: dict, distribution: str, where_: str) -> float
     where_z = _in(where_, "contact_impedance")
     if "contact_impedance" not in data or data["contact_impedance"] is None:
         if distribution == COMPLETE:
-            raise _error(
+            raise make_error(
                 tr("complete_electrode needs contact_impedance"),
                 where_,
                 tr(
@@ -678,7 +660,7 @@ def _contact_impedance_from(data: dict, distribution: str, where_: str) -> float
             )
         return None
     if distribution != COMPLETE:
-        raise _error(
+        raise make_error(
             tr("contact_impedance is written, but distribution is {d}", d=distribution),
             where_z,
             tr(
@@ -687,16 +669,10 @@ def _contact_impedance_from(data: dict, distribution: str, where_: str) -> float
             ),
         )
     value = data["contact_impedance"]
-    try:
-        z = float(value)
-    except (TypeError, ValueError) as exc:
-        raise _error(
-            tr("Cannot read contact_impedance as a number: {value}", value=repr(value)),
-            where_z,
-            tr("Write the contact impedance in Ω·m² (e.g. 0.01)"),
-        ) from exc
+    hint = tr("Write the contact impedance in Ω·m² (e.g. 0.01)")
+    z = _number(float, value, "contact_impedance", where_, hint)
     if not (math.isfinite(z) and z > 0.0):
-        raise _error(
+        raise make_error(
             tr("contact_impedance must be a positive finite value: {value}", value=value),
             where_z,
             tr(
@@ -717,7 +693,7 @@ def _require_unique_names(electrodes: list[ElectrodeSpec], where_: str) -> None:
     first: dict[str, int] = {}
     for i, e in enumerate(electrodes):
         if e.name in first:
-            raise _error(
+            raise make_error(
                 tr("The electrode name {name} is duplicated", name=e.name),
                 tr(
                     "{where} (same name as electrodes[{first}])",
@@ -736,7 +712,7 @@ def _face_refs_from(data: Any, where_: str) -> list[tuple[int, int]]:
     if data is None:
         return []
     if not isinstance(data, (list, tuple)):
-        raise _error(
+        raise make_error(
             tr("Cannot read the face: {value}", value=repr(data)),
             where_,
             tr("Write pairs of [element EID, face number] (face numbers start at 1)"),
@@ -747,13 +723,13 @@ def _face_refs_from(data: Any, where_: str) -> list[tuple[int, int]]:
             eid, face = item
             eid, face = int(eid), int(face)
         except (TypeError, ValueError) as exc:
-            raise _error(
+            raise make_error(
                 tr("Cannot read the face: {value}", value=repr(item)),
                 f"{where_}[{i}]",
                 tr("Write pairs of [element EID, face number] (face numbers start at 1)"),
             ) from exc
         if face < 1:
-            raise _error(
+            raise make_error(
                 tr("The face number is {face}", face=face),
                 f"{where_}[{i}]",
                 tr("Face numbers start at 1 (1 for the first face of EID={eid})", eid=eid),
@@ -769,7 +745,7 @@ def _patch_from(data: Any, where_: str) -> SurfacePatch:
     円と矩形のキーや範囲を Python にも書くと、2 か所がずれる（SPEC §6.5）。
     """
     if not isinstance(data, dict):
-        raise _error(
+        raise make_error(
             tr("The patch is not a mapping"),
             where_,
             tr(
@@ -784,7 +760,7 @@ def _patch_from(data: Any, where_: str) -> SurfacePatch:
         # （見出しはいまの表示言語。SPEC §6.6）
         text = str(exc).removeprefix(f"[{tr('Setup error')}] ")
         what, _, hint = text.partition("\n  " + tr("Fix: {hint}", hint=""))
-        raise _error(
+        raise make_error(
             what.strip(), where_, hint.strip() or tr("See how to write patches in SPEC §3.3")
         ) from None
     return SurfacePatch.from_dict(normalized)
@@ -793,7 +769,7 @@ def _patch_from(data: Any, where_: str) -> SurfacePatch:
 def _solver_from(data: Any, where_: str) -> SolverSpec:
     spec = SolverSpec()
     if not isinstance(data, dict):
-        raise _error(tr("solver is not a mapping"), where_, tr("See the example in SPEC §3.3"))
+        raise make_error(tr("solver is not a mapping"), where_, tr("See the example in SPEC §3.3"))
     spec.backend = str(data.get("backend", spec.backend))
     spec.method = str(data.get("method", spec.method))
     spec.preconditioner = str(data.get("preconditioner", spec.preconditioner))
@@ -814,19 +790,19 @@ def _solver_from(data: Any, where_: str) -> SolverSpec:
     )
 
     if spec.method != "cg":
-        raise _error(
+        raise make_error(
             tr("Unsupported method: {m}", m=spec.method),
             _in(where_, "method"),
             tr("v1.0 supports only cg (conjugate gradient) (SPEC §4.3)"),
         )
     if spec.gauge != "mean_zero":
-        raise _error(
+        raise make_error(
             tr("Unsupported gauge fixing: {g}", g=spec.gauge),
             _in(where_, "gauge"),
             tr("Only mean_zero by projection is supported. Pinning a single node is not used (SPEC §2.2)"),
         )
     if not _parses(parse_backend, spec.backend):
-        raise _error(
+        raise make_error(
             tr("This build cannot use the backend: {b}", b=spec.backend),
             _in(where_, "backend"),
             tr(
@@ -835,7 +811,7 @@ def _solver_from(data: Any, where_: str) -> SolverSpec:
             ),
         )
     if not _parses(parse_preconditioner, spec.preconditioner):
-        raise _error(
+        raise make_error(
             tr("Unknown preconditioner: {p}", p=spec.preconditioner),
             _in(where_, "preconditioner"),
             tr(
@@ -858,11 +834,11 @@ def _parses(parse: Callable[[str], str], value: str) -> bool:
 
 def _output_from(data: Any, where_: str) -> OutputSpec:
     if not isinstance(data, dict):
-        raise _error(tr("output is not a mapping"), where_, tr("See the example in SPEC §3.3"))
+        raise make_error(tr("output is not a mapping"), where_, tr("See the example in SPEC §3.3"))
     wedge_order = data.get("vtu_wedge_order")
     if wedge_order is not None:
         if not isinstance(wedge_order, str) or not _parses(parse_wedge_order, wedge_order):
-            raise _error(
+            raise make_error(
                 tr("Unknown order of wedge (CPENTA) nodes: {o}", o=wedge_order),
                 _in(where_, "vtu_wedge_order"),
                 tr(

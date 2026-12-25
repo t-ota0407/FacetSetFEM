@@ -111,8 +111,8 @@ def _integral(poly, name: str) -> float:
 ])
 def test_sections_match_what_vtk_cuts_from_the_volume_mesh(session, kind, axis, position):
     session.solve()
-    origin, normal = session.section_plane(axis, position)
-    grid = session.grid()
+    origin, normal = session.scene.section_plane(axis, position)
+    grid = session.scene.grid()
     if kind == "slice":
         reference = grid.slice(normal=normal, origin=origin)
     else:
@@ -121,7 +121,7 @@ def test_sections_match_what_vtk_cuts_from_the_volume_mesh(session, kind, axis, 
         )
     reference = reference.triangulate()
     for field in ("phi [V]", "|J| [A/m2]"):
-        ours = session.section(kind, axis, position, field)
+        ours = session.scene.section(kind, axis, position, field)
         assert ours.area == pytest.approx(reference.area, rel=1e-12)
         assert _integral(ours, field) == pytest.approx(_integral(reference, field), rel=1e-12)
         assert "Normals" in ours.point_data  # 陰影のため（SPEC §6.3）
@@ -130,12 +130,12 @@ def test_sections_match_what_vtk_cuts_from_the_volume_mesh(session, kind, axis, 
 def test_sections_do_not_build_the_volume_mesh(session):
     session.solve()
     for kind in ("slice", "clip"):
-        poly = session.section(kind, "z", 0.4, "|J| [A/m2]")
+        poly = session.scene.section(kind, "z", 0.4, "|J| [A/m2]")
         assert poly.n_cells > 0
         assert "|J| [A/m2]" in poly.cell_data
         assert "PID" in poly.cell_data
-    assert session._grid is None, "断面・クリップのために体積メッシュを組み立てた"
+    assert session.scene._grid is None, "断面・クリップのために体積メッシュを組み立てた"
 
 
 def test_a_plane_outside_the_model_gives_an_empty_section(session):
-    assert session.section("slice", "z", 1.5, None).n_cells == 0
+    assert session.scene.section("slice", "z", 1.5, None).n_cells == 0
